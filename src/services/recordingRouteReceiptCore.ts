@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS recording_route_receipt_removed (
 );`;
 
 type ReceiptDatabase = {
-    runAsync(sql: string, params: (string | number | null)[]): Promise<unknown>;
+    runAsync(sql: string, params: (string | number | null)[]): Promise<{ changes: number }>;
     getAllAsync<Row>(sql: string, params: string[]): Promise<Row[]>;
 };
 type ReceiptRow = RecordingRoutePoint & { startedAtMs: number; intervalMs: number; distanceMeters: number };
@@ -20,17 +20,32 @@ const validMeasure = (value: unknown): value is number => typeof value === "numb
 
 export function createRecordingRouteReceiptStore(open: () => Promise<ReceiptDatabase>) {
     return {
-        async append({ context, rows }: RecordingInboxBatch): Promise<void> {
+        async append({ context, rows }: RecordingInboxBatch, onSqliteStage?: (stage: "open" | "write") => void) {
+            const filtered = { mocked: 0, invalidAccuracy: 0, beforeSessionStart: 0 };
             const values = rows.flatMap(({ location }) => {
                 const accuracy = location.aclogRouteAccuracy;
-                if (location.mocked === true || !validMeasure(accuracy) || location.timestamp < context.startedAtMs) return [];
+                if (location.mocked === true) {
+                    filtered.mocked++;
+                    return [];
+                }
+                if (!validMeasure(accuracy)) {
+                    filtered.invalidAccuracy++;
+                    return [];
+                }
+                if (location.timestamp < context.startedAtMs) {
+                    filtered.beforeSessionStart++;
+                    return [];
+                }
                 return [[context.userId, context.recordingSessionId, location.timestamp, location.coords.latitude, location.coords.longitude,
                     accuracy, validMeasure(location.aclogRouteSpeed) ? location.aclogRouteSpeed : null,
                     context.startedAtMs, context.intervalMs, context.distanceMeters]];
             });
-            if (!values.length) return;
+            const eligibleCount = values.length;
+            if (!eligibleCount) return { eligibleCount, filtered, insertedCount: null };
+            onSqliteStage?.("open");
             const db = await open();
-            await db.runAsync(`WITH batch(owner, session, stamp, latitude, longitude, accuracy, speed, started_at, interval_ms, distance_meters) AS (
+            onSqliteStage?.("write");
+            const result = await db.runAsync(`WITH batch(owner, session, stamp, latitude, longitude, accuracy, speed, started_at, interval_ms, distance_meters) AS (
                 VALUES ${values.map(() => "(?,?,?,?,?,?,?,?,?,?)").join(",")}
             )
             INSERT OR IGNORE INTO recording_route_receipt
@@ -39,6 +54,7 @@ export function createRecordingRouteReceiptStore(open: () => Promise<ReceiptData
                 SELECT 1 FROM recording_route_receipt_removed removed
                 WHERE removed.owner = batch.owner AND removed.session IN ('', batch.session)
             )`, values.flat());
+            return { eligibleCount, filtered, insertedCount: result.changes };
         },
         async read(userId: string, sessionId: string): Promise<{ context: RecordingDeliveryContext; receipts: RecordingRoutePoint[] } | null> {
             const db = await open();

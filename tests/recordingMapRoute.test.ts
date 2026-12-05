@@ -1,6 +1,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { buildRecordingMapRoute, changedRecordingMapDistance, recordingMapEvidence } from "../src/services/recordingMapRoute";
+import { buildRecordingMapRoute, changedRecordingMapDistance, observeLiveReceiptProgress, recordingMapEvidence } from "../src/services/recordingMapRoute";
+
+test("live fallback requires continued cloud progress while receipts stall and stays selected after catch-up", () => {
+    const start = observeLiveReceiptProgress(null, 10_000, 15_000, 20_000)!;
+    const next = observeLiveReceiptProgress(start, 10_000, 35_000, 40_000)!;
+    assert.equal(next.fallback, false);
+    assert.equal(observeLiveReceiptProgress(next, 10_000, 35_000, 51_000), next);
+    const switched = observeLiveReceiptProgress(next, 10_000, 42_000, 51_000)!;
+    assert.equal(switched.fallback, true);
+    assert.equal(switched.cloudAdvances, 2);
+    assert.equal(observeLiveReceiptProgress(switched, 43_000, 42_000, 55_000), switched);
+});
+
+test("receipt progress resets the live fallback observation even while cloud is ahead", () => {
+    const start = observeLiveReceiptProgress(null, 10_000, 20_000, 20_000)!;
+    const next = observeLiveReceiptProgress(start, 10_000, 40_000, 40_000)!;
+    const advanced = observeLiveReceiptProgress(next, 12_000, 45_000, 52_000)!;
+    assert.equal(advanced.cloudAdvances, 0);
+    assert.equal(advanced.observedSinceMs, 52_000);
+    assert.equal(advanced.fallback, false);
+    assert.equal(observeLiveReceiptProgress(advanced, 45_000, 45_000, 53_000), null);
+    assert.equal(observeLiveReceiptProgress(advanced, null, 45_000, 53_000), null);
+});
 
 const fix = (seconds: number, meters: number, speed: number | null = 0.05) =>
     Object.freeze({ recordedAtMs: seconds * 1000, latitude: meters / 111195, longitude: 0, accuracy: 3, speed });
@@ -51,4 +73,31 @@ test("live distance stays flat during a sustained stationary coordinate drift", 
         assert.deepEqual(result?.logs, logs.slice(0, 2));
         assert.ok(Math.abs(result!.distanceMeters - 50) < 0.01);
     }
+});
+
+test("live map diagnostics report receipt cutoff and tail hold without changing the route", () => {
+    const receipts = Array.from({ length: 11 }, (_, i) => fix(i * 5, i * 9, 1.8));
+    const logs = [log(receipts[0], "start"), log(receipts[8], "tail"), log(fix(55, 99, 1.8), "newer")];
+    const evidence = recordingMapEvidence(0, receipts)!;
+    const omitted = new Map<string, string>();
+    const result = buildRecordingMapRoute(logs, evidence, logs, {
+        onOmitted: (item, reason) => omitted.set(item.id, reason),
+        onFallback: reason => assert.fail(reason),
+    });
+    assert.deepEqual(result, buildRecordingMapRoute(logs, evidence, logs));
+    assert.equal(omitted.get("newer"), "after-latest-receipt");
+    assert.equal(omitted.get("tail"), "within-last-20-seconds");
+
+    let reason;
+    assert.equal(recordingMapEvidence(0, [receipts[0], ...receipts.slice(4)], undefined, value => {
+        reason = value;
+    }), null);
+    assert.equal(reason, "receipt-gap-over-15-seconds");
+
+    const unmatched = [logs[2]];
+    assert.equal(buildRecordingMapRoute(unmatched, evidence, unmatched, {
+        onOmitted: () => assert.fail("no projection should run"),
+        onFallback: value => { reason = value; },
+    }), null);
+    assert.equal(reason, "no-matching-cloud-and-receipt-point");
 });

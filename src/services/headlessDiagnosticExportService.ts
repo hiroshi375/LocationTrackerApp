@@ -1,3 +1,4 @@
+import { readRecordingMapDiagnosticSection } from "./recordingMapDiagnosticService";
 import * as Application from "expo-application";
 import { clearLegacyDiagnosticLogs, compactDecisionDiagnostic } from "./diagnosticLogCleanupCore";
 import { IOS_DELAY_DIAGNOSTIC_KEY } from "./iosDelayDiagnosticCore";
@@ -24,9 +25,10 @@ export async function exportHeadlessDiagnosticLog(): Promise<void> {
     }
 
     const decisionEvidence = await readLocationDecisionDiagnostics();
+    const mapDiagnostic = await readRecordingMapDiagnosticSection();
     const compact = compactDecisionDiagnostic(decisionEvidence);
     if (compact) {
-        await shareDiagnosticText(compact + await readTestLocationRequests() + await readTestQueueSnapshot());
+        await shareDiagnosticText(compact + mapDiagnostic + await readTestLocationRequests() + await readTestQueueSnapshot());
         return;
     }
 
@@ -52,7 +54,7 @@ export async function exportHeadlessDiagnosticLog(): Promise<void> {
         !currentInfo.exists &&
         !previousInfo.exists &&
         stageEntries.length === 0 &&
-        !delayEvidence && !decisionEvidence
+        !delayEvidence && !decisionEvidence && !mapDiagnostic
     ) {
         throw new Error("Headless diagnostic log does not exist.");
     }
@@ -86,7 +88,7 @@ export async function exportHeadlessDiagnosticLog(): Promise<void> {
     if (delayEvidence) parts.push("===== IOS DELAY EVIDENCE =====", delayEvidence);
     if (decisionEvidence) parts.push("===== LOCATION DECISION EVIDENCE =====", decisionEvidence);
 
-    await shareDiagnosticText(parts.join("\n") + await readTestLocationRequests() + await readTestQueueSnapshot());
+    await shareDiagnosticText(parts.join("\n") + mapDiagnostic + await readTestLocationRequests() + await readTestQueueSnapshot());
 }
 
 /** Local validation only; caller must confirm stopped state immediately before this action. */

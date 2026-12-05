@@ -41,7 +41,7 @@ function shiftedAtStop(point: RecordingRoutePoint, before: RecordingRoutePoint[]
 }
 
 /** Projection only. Source points stay eligible for their existing persistence and upload paths. */
-export function projectRecordingRoute(saved: readonly RecordingRoutePoint[], receipts: readonly RecordingRoutePoint[], boundary: Boundary) {
+export function projectRecordingRoute(saved: readonly RecordingRoutePoint[], receipts: readonly RecordingRoutePoint[], boundary: Boundary, onOmitted?: (point: RecordingRoutePoint, reason: string) => void) {
     const end = boundary.stoppedAtMs ?? boundary.observedThroughMs;
     const inSession = (p: RecordingRoutePoint) => p.recordedAtMs >= boundary.startedAtMs && p.recordedAtMs <= end;
     const sortUnique = (points: readonly RecordingRoutePoint[]) =>
@@ -50,6 +50,12 @@ export function projectRecordingRoute(saved: readonly RecordingRoutePoint[], rec
     const indices = new Map(native.map((p, i) => [routePointKey(p), i]));
     const decisions: { point: RecordingRoutePoint; decision: Decision }[] = [];
     let basicPredecessor: RecordingRoutePoint | undefined;
+    if (onOmitted) {
+        for (const point of saved) {
+            if (!inSession(point)) onOmitted(point, point.recordedAtMs < boundary.startedAtMs
+                ? "before-session-start" : boundary.stoppedAtMs === undefined ? "after-latest-receipt" : "after-session-stop");
+        }
+    }
     for (const point of sortUnique(saved)) {
         const index = indices.get(routePointKey(point));
         if (index === undefined) {
@@ -70,11 +76,13 @@ export function projectRecordingRoute(saved: readonly RecordingRoutePoint[], rec
         if (boundary.stoppedAtMs === undefined) {
             // A sustained stationary speed can corroborate a drift even when the coordinates move.
             if (basicPredecessor && (hasStationarySpeed(before) || (!tail && hasStationarySpeed(after)))) {
+                onOmitted?.(point, "stationary-speed");
                 decisions.push({ point, decision: "held" });
                 continue;
             }
             const stationaryAnchor = index === 0 && hasStationarySpeed(after);
             if (tail || (native.length - index - 1 < HALF_OUTLIER_WINDOW && !released && !stationaryAnchor)) {
+                onOmitted?.(point, tail ? "within-last-20-seconds" : "insufficient-following-fixes");
                 decisions.push({ point, decision: "waiting-for-following-fixes" });
                 continue;
             }
@@ -88,6 +96,8 @@ export function projectRecordingRoute(saved: readonly RecordingRoutePoint[], rec
         if (basic) basicPredecessor = p;
         const decision = !basic && !released ? "held"
             : boundary.stoppedAtMs !== undefined && tail && shiftedAtStop(p, before) ? "held-at-stop" : "kept";
+        if (decision === "held") onOmitted?.(point, allowed ? "near-predecessor-without-movement" : "outlier-without-movement");
+        if (decision === "held-at-stop") onOmitted?.(point, "stationary-shift-at-stop");
         decisions.push({ point, decision });
     }
     const route = decisions.filter(({ decision }) => decision === "kept" || decision === "kept-without-evidence").map(({ point }) => point);

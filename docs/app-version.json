@@ -1,16 +1,16 @@
 {
     "android": {
         "latestVersion": "1.0.6",
-        "latestBuild": 38,
-        "minimumSupportedBuild": 38,
+        "latestBuild": 41,
+        "minimumSupportedBuild": 41,
         "storeUrl": "https://play.google.com/store/apps/details?id=com.hiroshisato.locationtrackerapp",
-        "message": "共有グループと記録ポイント一覧の表示を改善した1.0.6（38）へ更新してください。記録・共有を停止してからGoogle Playで更新してください。"
+        "message": "自動記録中の経路と距離の表示を改善した1.0.6（41）へ更新してください。記録・共有を停止してからGoogle Playで更新してください。"
     },
     "ios": {
-        "latestVersion": "1.0.7",
-        "latestBuild": 26,
-        "minimumSupportedBuild": 26,
+        "latestVersion": "1.0.8",
+        "latestBuild": 28,
+        "minimumSupportedBuild": 28,
         "storeUrl": "https://apps.apple.com/app/id6818737493",
-        "message": "共有グループと記録ポイント一覧の表示を改善した1.0.7（26）へ更新してください。記録・共有を停止してからApp Storeで更新してください。"
+        "message": "自動記録中の経路と距離の表示を改善した1.0.8（28）へ更新してください。記録・共有を停止してからApp Storeで更新してください。"
     }
 }

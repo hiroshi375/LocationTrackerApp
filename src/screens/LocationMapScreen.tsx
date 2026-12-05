@@ -1,5 +1,7 @@
+import { awaitMapLogPage, startMapLogPolling } from "../services/mapLogPolling";
+import { recordRecordingMapDiagnostic, recordingMapDiagnosticsEnabled } from "../services/recordingMapDiagnosticService";
 import { useRecordingMapEvidence } from "../hooks/useRecordingMapEvidence";
-import { buildRecordingMapRoute, changedRecordingMapDistance } from "../services/recordingMapRoute";
+import { buildRecordingMapRoute, changedRecordingMapDistance, observeLiveReceiptProgress, type LiveReceiptProgress } from "../services/recordingMapRoute";
 import { getCurrentUserProfile } from "../services/userProfileService";
 import { watchLiveLocations } from "../services/liveLocationReadService";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -14,6 +16,7 @@ import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
     ActivityIndicator,
+    AppState,
     Alert,
     Animated,
     FlatList,
@@ -233,6 +236,8 @@ export default function LocationMapScreen({ route, navigation }: Props) {
     const activityMapLogListTourRef = useTourTarget("activity-map-log-list");
     const mapRef = useRef<MapView | null>(null);
     const logsRequestGenerationRef = useRef(0);
+    const appliedLogRequests = useRef(new WeakMap<LocationLogItem[], string>());
+    const lastMapDiagnostic = useRef<string | null>(null);
     const hasFittedInitialRouteRef = useRef(false);
     const [logs, setLogs] = useState<LocationLogItem[]>([]);
     const [recordingSessionSummary, setRecordingSessionSummary] =
@@ -341,11 +346,48 @@ export default function LocationMapScreen({ route, navigation }: Props) {
         return () => { active = false; };
     }, [isActivityHistoryMap, routeEvidence]));
 
-    const displayedSessionRoute = useMemo(() => {
-        if (!routeEvidence) return null;
-        const sessionLogs = logs.filter(log => log.recordingSessionId === activeSessionId);
-        return buildRecordingMapRoute(sessionLogs, routeEvidence, buildRouteLogs(sessionLogs));
-    }, [activeSessionId, logs, routeEvidence]);
+    const diagnosticSessionId = recordingMapDiagnosticsEnabled && isOwnLiveRecordingMap && !isSampleActivity
+        ? activeSessionId : null;
+    const liveReceiptSessionId = Platform.OS === "android" && isOwnLiveRecordingMap && !isSampleActivity
+        ? activeSessionId : null;
+    const sessionLogs = useMemo(() => logs.filter(log => log.recordingSessionId === activeSessionId), [logs, activeSessionId]);
+    const latestLiveCloudAtMs = useMemo(() => latestLocationLogTime(sessionLogs), [sessionLogs]);
+    const latestLiveReceiptAtMs = routeEvidence?.receipts.at(-1)?.recordedAtMs ?? null;
+    const receiptProgress = useRef<{ sessionId: string; value: LiveReceiptProgress } | null>(null);
+    const [receiptFallbackSessionId, setReceiptFallbackSessionId] = useState<string | null>(null);
+    const useReceiptFallback = liveReceiptSessionId !== null && receiptFallbackSessionId === liveReceiptSessionId
+        && routeEvidence?.stoppedAtMs === undefined;
+    useEffect(() => {
+        if (!liveReceiptSessionId || !isFocused || routeEvidence?.stoppedAtMs !== undefined) {
+            receiptProgress.current = null;
+            return;
+        }
+        if (useReceiptFallback) return;
+        const previous = receiptProgress.current?.sessionId === liveReceiptSessionId ? receiptProgress.current.value : null;
+        const nowMs = Date.now();
+        const progress = observeLiveReceiptProgress(previous, latestLiveReceiptAtMs, latestLiveCloudAtMs, nowMs);
+        receiptProgress.current = progress && { sessionId: liveReceiptSessionId, value: progress };
+        if (progress?.fallback) {
+            setReceiptFallbackSessionId(liveReceiptSessionId);
+            recordRecordingMapDiagnostic(liveReceiptSessionId, "live-route-filter-switch", {
+                reason: "stale-route-receipts", from: "android-projection", to: "legacy",
+                latestUsableReceiptAtMs: progress.receiptAtMs, latestAppliedRecordedAtMs: progress.cloudAtMs,
+                stalledForMs: nowMs - progress.observedSinceMs, cloudAdvances: progress.cloudAdvances,
+            });
+        }
+    }, [liveReceiptSessionId, isFocused, routeEvidence?.stoppedAtMs, latestLiveReceiptAtMs, latestLiveCloudAtMs, useReceiptFallback]);
+    const { displayedSessionRoute, projectionOmissions, projectionFallback } = useMemo(() => {
+        const projectionOmissions = new Map<LocationLogItem, string>();
+        let projectionFallback: string | null = null;
+        if (useReceiptFallback) return { displayedSessionRoute: null, projectionOmissions, projectionFallback: "stale-route-receipts" };
+        if (!routeEvidence) return { displayedSessionRoute: null, projectionOmissions, projectionFallback };
+        const displayedSessionRoute = buildRecordingMapRoute(sessionLogs, routeEvidence, buildRouteLogs(sessionLogs),
+            diagnosticSessionId ? {
+                onOmitted: (log, reason) => projectionOmissions.set(log, reason),
+                onFallback: reason => { projectionFallback = reason; },
+            } : undefined);
+        return { displayedSessionRoute, projectionOmissions, projectionFallback };
+    }, [sessionLogs, routeEvidence, diagnosticSessionId, useReceiptFallback]);
 
     /*
      * 自分の自動記録中とアクティビティ履歴では、
@@ -551,8 +593,23 @@ export default function LocationMapScreen({ route, navigation }: Props) {
     }, [mapReady, isMapVisible, updateRouteEndpointScreenPoints]);
 
     const loadLogs = useCallback(
-        async (showLoading: boolean = true) => {
+        async (showLoading: boolean = true, liveRead = false) => {
             const generation = ++logsRequestGenerationRef.current;
+            const requestId = `${route.key}:${generation}`;
+            const startedAtMs = Date.now();
+            const allData: any[] = [];
+            let outcome = "skipped";
+            let phase = "initial-auth";
+            let pages = 0;
+            let errorCount = 0;
+            let receivedCount = 0;
+            let latestFetchedRecordedAtMs: number | null = null;
+            let latestFetchedCreatedAtMs: number | null = null;
+            let eligibleCount: number | null = null;
+            let items: LocationLogItem[] | undefined;
+            if (diagnosticSessionId) recordRecordingMapDiagnostic(diagnosticSessionId, "query-start", {
+                requestId, showLoading, appState: AppState.currentState,
+            });
             try {
                 if (showLoading) {
                     setLoading(true);
@@ -580,9 +637,12 @@ export default function LocationMapScreen({ route, navigation }: Props) {
                 }
 
                 const currentUser = await getCurrentUser();
-                if (generation !== logsRequestGenerationRef.current) return;
+                if (generation !== logsRequestGenerationRef.current) {
+                    outcome = "superseded";
+                    return;
+                }
 
-                const allData: any[] = [];
+                phase = "cloud-query";
                 let nextToken: string | null = null;
 
                 const locationLogModel = client.models.LocationLog as any;
@@ -603,15 +663,21 @@ export default function LocationMapScreen({ route, navigation }: Props) {
                      * sortDirection: "ASC" で時系列順に取得する。
                      */
                     do {
-                        const result =
-                            (await locationLogModel.listLocationLogsBySessionAndRecordedAt(
-                                {
-                                    recordingSessionId: activeSessionId,
-                                    sortDirection: "ASC",
-                                    limit: 1000,
-                                    nextToken: nextToken ?? undefined,
-                                },
-                            )) as LocationLogListResult;
+                        if (diagnosticSessionId) recordRecordingMapDiagnostic(diagnosticSessionId, "query-page-start", {
+                            requestId, page: pages + 1,
+                        });
+                        const pageRequest: Promise<LocationLogListResult> =
+                            locationLogModel.listLocationLogsBySessionAndRecordedAt({
+                                recordingSessionId: activeSessionId,
+                                sortDirection: "ASC",
+                                limit: 1000,
+                                nextToken: nextToken ?? undefined,
+                            });
+                        const result = await (liveRead
+                            ? awaitMapLogPage(pageRequest, request => {
+                                  client.cancel(request, "Live map LocationLog query timed out");
+                              })
+                            : pageRequest);
 
                         console.log(
                             "[LocationMapScreen] LocationLog GSI query result:",
@@ -623,7 +689,15 @@ export default function LocationMapScreen({ route, navigation }: Props) {
                             },
                         );
 
+                        if (diagnosticSessionId) {
+                            pages++;
+                            receivedCount += result.data?.length ?? 0;
+                            latestFetchedRecordedAtMs = latestLocationLogTime(result.data ?? [], "recordedAt", latestFetchedRecordedAtMs);
+                            latestFetchedCreatedAtMs = latestLocationLogTime(result.data ?? [], "createdAt", latestFetchedCreatedAtMs);
+                        }
                         if (result.errors) {
+                            outcome = "graphql-error";
+                            errorCount = Array.isArray(result.errors) ? result.errors.length : 1;
                             console.error(
                                 "LocationLog session GSI query errors:",
                                 result.errors,
@@ -671,12 +745,21 @@ export default function LocationMapScreen({ route, navigation }: Props) {
                     } while (nextToken);
                 }
 
+                phase = "final-auth";
+                if (diagnosticSessionId) recordRecordingMapDiagnostic(diagnosticSessionId, "query-fetched", {
+                    requestId, durationMs: Date.now() - startedAtMs, pages, receivedCount,
+                    latestFetchedRecordedAtMs, latestFetchedCreatedAtMs,
+                });
                 const latestUser = await getCurrentUser();
-                if (
-                    generation !== logsRequestGenerationRef.current ||
-                    latestUser.userId !== currentUser.userId
-                )
+                if (generation !== logsRequestGenerationRef.current) {
+                    outcome = "superseded";
                     return;
+                }
+                if (latestUser.userId !== currentUser.userId) {
+                    outcome = "user-changed";
+                    return;
+                }
+                phase = "normalization";
 
                 const filteredData = allData.filter((item) => {
                     if (
@@ -694,9 +777,11 @@ export default function LocationMapScreen({ route, navigation }: Props) {
                     }
                     return item?.userId === currentUser.userId;
                 });
-                const items = normalizeLocationLogs(filteredData);
-
+                eligibleCount = filteredData.length;
+                items = normalizeLocationLogs(filteredData);
+                if (diagnosticSessionId) appliedLogRequests.current.set(items, requestId);
                 setLogs(items);
+                outcome = "scheduled-for-commit";
 
                 console.log("[LocationMapScreen] LocationLog load completed:", {
                     activeSessionId,
@@ -704,8 +789,15 @@ export default function LocationMapScreen({ route, navigation }: Props) {
                     count: items.length,
                 });
             } catch (error) {
+                outcome = liveRead && client.isCancelError(error) ? "query-canceled" : "exception";
                 console.error("Map loadLogs error:", error);
             } finally {
+                if (diagnosticSessionId) recordRecordingMapDiagnostic(diagnosticSessionId, "query-result", {
+                    requestId, durationMs: Date.now() - startedAtMs, outcome, phase, pages, errorCount,
+                    receivedCount, latestFetchedRecordedAtMs, latestFetchedCreatedAtMs, eligibleCount,
+                    normalizedCount: items?.length ?? null,
+                    latestNormalizedRecordedAtMs: items?.length ? Date.parse(items[0].recordedAt) : null,
+                });
                 if (generation === logsRequestGenerationRef.current) {
                     if (showLoading) setLoading(false);
                     setHasLoaded(true);
@@ -714,6 +806,8 @@ export default function LocationMapScreen({ route, navigation }: Props) {
         },
         [
             activeSessionId,
+            diagnosticSessionId,
+            route.key,
             isSampleActivity,
             isSharedLiveLocationMap,
             isSharedActivityHistory,
@@ -1682,18 +1776,15 @@ export default function LocationMapScreen({ route, navigation }: Props) {
 
     useFocusEffect(
         useCallback(() => {
-            void loadLogs(true);
+            const stopPolling = isLiveRecordingMap
+                ? startMapLogPolling(showLoading => loadLogs(showLoading, true))
+                : undefined;
+            if (!stopPolling) void loadLogs(true);
             void loadCurrentUserProfileIcon();
-
-            const timerId = isLiveRecordingMap
-                ? setInterval(() => {
-                      void loadLogs(false);
-                  }, 5000)
-                : null;
 
             return () => {
                 logsRequestGenerationRef.current += 1;
-                if (timerId) clearInterval(timerId);
+                stopPolling?.();
             };
         }, [loadLogs, loadCurrentUserProfileIcon, isLiveRecordingMap]),
     );
@@ -1932,6 +2023,84 @@ export default function LocationMapScreen({ route, navigation }: Props) {
         startTour,
     ]);
 
+    const visibleLogs = useMemo(() => {
+        if (isSharedCurrentLocationOnlyMap) return [];
+        if (activeSessionId) return logs.filter(log => log.recordingSessionId === activeSessionId);
+        return isLiveRecordingMap ? [] : logs;
+    }, [isSharedCurrentLocationOnlyMap, activeSessionId, isLiveRecordingMap, logs]);
+    const { routeLogs, routeOmissions } = useMemo(() => {
+        if (displayedSessionRoute) return { routeLogs: displayedSessionRoute.logs, routeOmissions: projectionOmissions };
+        const routeOmissions = new Map<LocationLogItem, string>();
+        const routeLogs = buildRouteLogs(visibleLogs, diagnosticSessionId
+            ? (log, reason) => routeOmissions.set(log, reason) : undefined);
+        return { routeLogs, routeOmissions };
+    }, [displayedSessionRoute, projectionOmissions, visibleLogs, diagnosticSessionId]);
+    const routeDistanceMeters = displayedSessionRoute?.distanceMeters ?? (
+        activeSessionId && routeLogs.length >= 2
+            ? calculateRouteDistanceMeters(routeLogs)
+            : null);
+
+    // Prefer the route distance on the live screen and the saved summary in history.
+    const activityDistanceMeters = displayedSessionRoute?.distanceMeters ?? (isOwnLiveRecordingMap
+        ? (routeDistanceMeters ?? recordingSessionSummary?.distanceMeters ?? 0)
+        : typeof recordingSessionSummary?.distanceMeters === "number"
+          ? recordingSessionSummary.distanceMeters
+          : (routeDistanceMeters ?? 0));
+
+    useEffect(() => {
+        if (!diagnosticSessionId || !isFocused) return;
+        lastMapDiagnostic.current = null;
+        const logState = (event: string, appState = AppState.currentState) =>
+            recordRecordingMapDiagnostic(diagnosticSessionId, event, { mapKey: route.key, appState });
+        logState("map-focus");
+        const subscription = AppState.addEventListener("change", state => logState("app-state", state));
+        return () => {
+            subscription.remove();
+            logState("map-blur");
+        };
+    }, [diagnosticSessionId, isFocused, route.key]);
+
+    const hasCurrentLocation = currentLocation !== null;
+    useEffect(() => {
+        if (!diagnosticSessionId || !isFocused) return;
+        const lastRouteLog = routeLogs.at(-1);
+        const latestAdoptedRecordedAtMs = lastRouteLog ? Date.parse(lastRouteLog.recordedAt) : null;
+        const omissions = new Map<string, { count: number; latestRecordedAtMs: number | null }>();
+        for (const [log, reason] of routeOmissions) {
+            const time = Date.parse(log.recordedAt);
+            if (latestAdoptedRecordedAtMs !== null && time < latestAdoptedRecordedAtMs) continue;
+            const summary = omissions.get(reason);
+            omissions.set(reason, { count: (summary?.count ?? 0) + 1,
+                latestRecordedAtMs: Number.isFinite(time) ? Math.max(time, summary?.latestRecordedAtMs ?? time) : summary?.latestRecordedAtMs ?? null });
+        }
+        const displayState = !hasLoaded || loading || routeEvidence === undefined ? "loading"
+            : !visibleLogs.length && !selectedLocation && !hasCurrentLocation ? "no-position" : "route-screen";
+        const fields = {
+            mapKey: route.key, requestId: appliedLogRequests.current.get(logs) ?? null,
+            appliedCount: visibleLogs.length, latestAppliedRecordedAtMs: latestLocationLogTime(visibleLogs),
+            displayState, mapReady, isMapVisible, mapLayerMode,
+            filter: displayedSessionRoute ? "android-projection" : "legacy",
+            projectionFallback, evidenceState: Platform.OS === "ios" ? "not-applicable" : routeEvidence === undefined ? "loading" : routeEvidence ? "usable" : "unavailable",
+            latestUsableReceiptAtMs: routeEvidence?.receipts.at(-1)?.recordedAtMs ?? null,
+            evidenceStoppedAtMs: routeEvidence?.stoppedAtMs ?? null,
+            routePointCount: routeLogs.length, latestAdoptedRecordedAtMs,
+            solidEndpointRecordedAtMs: displayState === "route-screen" && isMapVisible && mapLayerMode !== "pixel" && routeLogs.length >= 2
+                ? latestAdoptedRecordedAtMs : null,
+            displayedDistanceMeters: displayState === "route-screen" ? Math.round(activityDistanceMeters) : null,
+            distanceSource: displayedSessionRoute ? "android-projection" : routeDistanceMeters !== null
+                ? "route" : typeof recordingSessionSummary?.distanceMeters === "number" ? "session-summary" : "zero",
+            hasCurrentLocation,
+            omittedAtOrAfterEndpoint: Object.fromEntries(omissions),
+        };
+        const signature = JSON.stringify(fields);
+        if (lastMapDiagnostic.current === signature) return;
+        lastMapDiagnostic.current = signature;
+        recordRecordingMapDiagnostic(diagnosticSessionId, "map-commit", fields);
+    }, [diagnosticSessionId, isFocused, route.key, logs, visibleLogs, hasLoaded, loading, routeEvidence,
+        selectedLocation, hasCurrentLocation, mapReady, isMapVisible, mapLayerMode, displayedSessionRoute,
+        projectionFallback, routeLogs, routeOmissions, activityDistanceMeters, routeDistanceMeters,
+        recordingSessionSummary?.distanceMeters]);
+
     if (!hasLoaded || loading || routeEvidence === undefined) {
         return (
             <View style={styles.center}>
@@ -1939,14 +2108,6 @@ export default function LocationMapScreen({ route, navigation }: Props) {
             </View>
         );
     }
-
-    const visibleLogs = isSharedCurrentLocationOnlyMap
-        ? []
-        : activeSessionId
-          ? logs.filter((log) => log.recordingSessionId === activeSessionId)
-          : isLiveRecordingMap
-            ? []
-            : logs;
 
     if (visibleLogs.length === 0 && !selectedLocation && !currentLocation) {
         return (
@@ -1961,8 +2122,6 @@ export default function LocationMapScreen({ route, navigation }: Props) {
     }
 
     const isSelectedMode = selectedLocation !== null;
-
-    const routeLogs = displayedSessionRoute?.logs ?? buildRouteLogs(visibleLogs);
 
     /*
      * 編集一覧ではbuildRouteLogs()を使わない。
@@ -2111,11 +2270,6 @@ export default function LocationMapScreen({ route, navigation }: Props) {
     const routeFitButtonText =
         routeViewMode === "route" ? "現在地を表示" : "ルート全体を表示";
 
-    const routeDistanceMeters = displayedSessionRoute?.distanceMeters ?? (
-        activeSessionId && routeLogs.length >= 2
-            ? calculateRouteDistanceMeters(routeLogs)
-            : null);
-
     const displayDistanceText = displayedSessionRoute
         ? formatDistance(displayedSessionRoute.distanceMeters)
         : typeof recordingSessionSummary?.distanceMeters === "number"
@@ -2174,21 +2328,6 @@ export default function LocationMapScreen({ route, navigation }: Props) {
             : activeSessionId && editableLocationLogs.length > 0
             ? editableLocationLogs[editableLocationLogs.length - 1].recordedAt
             : null;
-
-    /*
-     * アクティビティ地図のサマリー表示値。
-     *
-     * 履歴:
-     *   RecordingSessionの集計距離を優先する。
-     *
-     * 自動記録中:
-     *   最新のLocationLogから計算した距離を優先する。
-     */
-    const activityDistanceMeters = displayedSessionRoute?.distanceMeters ?? (isOwnLiveRecordingMap
-        ? (routeDistanceMeters ?? recordingSessionSummary?.distanceMeters ?? 0)
-        : typeof recordingSessionSummary?.distanceMeters === "number"
-          ? recordingSessionSummary.distanceMeters
-          : (routeDistanceMeters ?? 0));
 
     const savedDistanceComparison = canCompareDistances && isActivityHistoryMap && displayedSessionRoute
         ? changedRecordingMapDistance(
@@ -3879,7 +4018,20 @@ const ADDRESS_REFRESH_DISTANCE_METERS = 50;
 const GOOGLE_GEOCODING_API_KEY =
     Constants.expoConfig?.extra?.googleGeocodingApiKey ?? "";
 
-function buildRouteLogs(logs: LocationLogItem[]) {
+function latestLocationLogTime(
+    logs: readonly { recordedAt?: string; createdAt?: string }[],
+    field: "recordedAt" | "createdAt" = "recordedAt",
+    latest: number | null = null,
+) {
+    for (const log of logs) {
+        const value = log?.[field];
+        const time = typeof value === "string" ? Date.parse(value) : NaN;
+        if (Number.isFinite(time) && (latest === null || time > latest)) latest = time;
+    }
+    return latest;
+}
+
+function buildRouteLogs(logs: LocationLogItem[], onOmitted?: (log: LocationLogItem, reason: string) => void) {
     const sortedLogs = [...logs]
         .filter(
             (log) =>
@@ -3910,6 +4062,7 @@ function buildRouteLogs(logs: LocationLogItem[]) {
         const elapsedMs = currentTime - previousTime;
 
         if (elapsedMs <= 0) {
+            onOmitted?.(log, "legacy-non-increasing-time");
             continue;
         }
 
@@ -3922,6 +4075,7 @@ function buildRouteLogs(logs: LocationLogItem[]) {
 
         // ほぼ同じ地点は除外
         if (distance < 1) {
+            onOmitted?.(log, "legacy-within-one-meter");
             continue;
         }
 
@@ -3933,6 +4087,7 @@ function buildRouteLogs(logs: LocationLogItem[]) {
             previousSecond === currentSecond &&
             distance < SAME_SECOND_DISTANCE_THRESHOLD_METERS
         ) {
+            onOmitted?.(log, "legacy-nearby-in-same-second");
             continue;
         }
 
@@ -3941,6 +4096,7 @@ function buildRouteLogs(logs: LocationLogItem[]) {
         const speedMetersPerSecond = distance / elapsedSeconds;
 
         if (speedMetersPerSecond > MAX_ROUTE_SPEED_METERS_PER_SECOND) {
+            onOmitted?.(log, "legacy-speed-over-80-mps");
             continue;
         }
 

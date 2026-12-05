@@ -47,6 +47,10 @@ async function diagnosticSnapshotFixture(options: { directory?: string; normal?:
         if (name === 'expo-sqlite') return { defaultDatabaseDirectory: options.directory ?? '/data/user/0/test/files/SQLite', openDatabaseAsync: async () => { calls.push('open'); return db; } };
         if (name === '@aws-crypto/sha256-js') return { Sha256 };
         if (name === './diagnosticLogCleanupCore') return { clearLegacyDiagnosticLogs, compactDecisionDiagnostic };
+        if (name === './recordingMapDiagnosticService') return {
+            readRecordingMapDiagnosticSection: async () => '\n===== LIVE RECORDING MAP (JSONL v1) =====\n{"event":"map-commit"}',
+        };
+        if (name === './locationLogWriteService') return { isQueueEvidenceHoldBuild: () => false, isQueueEvidenceUploadHeld: () => false };
         if (name === './iosDelayDiagnosticCore') return { IOS_DELAY_DIAGNOSTIC_KEY: 'delay' };
         if (name === './locationDecisionDiagnosticService') return { readLocationDecisionDiagnostics: async () => options.legacy ? '{}' : JSON.stringify({ schema: 1, rows: [{ nativeEvidence: { schema: 1 } }] }) };
         if (name === '@react-native-async-storage/async-storage') return { getItem: async () => null, getAllKeys: async () => [] };
@@ -63,6 +67,7 @@ async function diagnosticSnapshotFixture(options: { directory?: string; normal?:
 test('both export paths include consistent bounded queue evidence without DML or owner/coordinate disclosure', async () => {
     for (const legacy of [false, true]) {
         const result = await diagnosticSnapshotFixture({ legacy });
+        assert.match(result.written, /LIVE RECORDING MAP \(JSONL v1\)[\s\S]*map-commit/);
         assert.equal(result.snapshot.status, 'ok'); assert.equal(result.snapshot.pendingComplete, true);
         assert.equal(result.snapshot.historicalPendingComparisonAvailable, false);
         assert.match(result.snapshot.pendingHash, /^[a-f0-9]{64}$/);

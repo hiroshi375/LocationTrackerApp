@@ -1,9 +1,33 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { handoffRecordingInboxBatch, matchesRecordingReceipt, type RecordingInboxBatch } from "../src/services/nativeRecordingInboxCore";
+import { createRecordingRouteReceiptStore } from "../src/services/recordingRouteReceiptCore";
 
 const batch: RecordingInboxBatch = { context: { userId: "A", recordingSessionId: "old-session", startedAtMs: 100,
     intervalMs: 30_000, distanceMeters: 50 }, rows: [{ id: 1, location: { timestamp: 101, coords: { latitude: 35, longitude: 139 } } }] };
+
+test("route receipt diagnostics distinguish filtering, insert and SQLite no-op", async () => {
+    const stages: string[] = [];
+    let changes = 1;
+    const store = createRecordingRouteReceiptStore(async () => ({
+        getAllAsync: async () => [],
+        runAsync: async () => ({ changes }),
+    }));
+    const onStage = (stage: string) => stages.push(stage);
+    const mixed = { ...batch, rows: [batch.rows[0], {
+        id: 2, location: { ...batch.rows[0].location, aclogRouteAccuracy: 5 },
+    }] };
+    assert.deepEqual(await store.append(batch, onStage), {
+        eligibleCount: 0, insertedCount: null, filtered: { mocked: 0, invalidAccuracy: 1, beforeSessionStart: 0 },
+    });
+    assert.deepEqual(stages, []);
+    assert.deepEqual(await store.append(mixed, onStage), {
+        eligibleCount: 1, insertedCount: 1, filtered: { mocked: 0, invalidAccuracy: 1, beforeSessionStart: 0 },
+    });
+    changes = 0;
+    assert.equal((await store.append(mixed, onStage)).insertedCount, 0);
+    assert.deepEqual(stages, ["open", "write", "open", "write"]);
+});
 
 test("delayed jobs cannot borrow a new session; sharing-only and legacy delivery still work", () => {
     const point = { timestamp: 101, aclogOwner: "A", aclogSessionId: "old-session" };

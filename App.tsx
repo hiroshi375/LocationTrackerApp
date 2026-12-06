@@ -10,6 +10,7 @@ import {
     ActivityIndicator,
     Alert,
     AppState,
+    Platform,
     Pressable,
     StyleSheet,
     Text,
@@ -52,14 +53,68 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { SAMPLE_ACTIVITY_SESSION_ID } from "./src/data/sampleActivity";
 import { checkForOtaUpdate } from "./src/services/otaUpdateService";
 
-import { createDiagnosedSignIn, LOGIN_RECOVERY_HINT, needsLoginRecoveryHint } from "./src/utils/authFailureDiagnostic";
+import {
+    createDiagnosedSignIn,
+    LOGIN_RECOVERY_HINT,
+    needsLoginRecoveryHint,
+} from "./src/utils/authFailureDiagnostic";
 
 const authenticatorServices = { handleSignIn: createDiagnosedSignIn(signIn) };
 function LoginRecoveryFooter() {
-    return <Text accessibilityRole="text" style={{ padding: 16 }}>{LOGIN_RECOVERY_HINT}</Text>;
+    return (
+        <Text accessibilityRole="text" style={{ padding: 16 }}>
+            {LOGIN_RECOVERY_HINT}
+        </Text>
+    );
 }
+type SignInField = {
+    name: string;
+    type?: string;
+};
 function DiagnosedSignIn(props: ComponentProps<typeof Authenticator.SignIn>) {
-    return <Authenticator.SignIn {...props} Footer={needsLoginRecoveryHint(props.error) ? LoginRecoveryFooter : props.Footer} />;
+    /*
+     * Androidの自動入力サービスに
+     * ログインIDとパスワードの用途を明示する。
+     * iOSでは既存の入力欄設定を維持する。
+     */
+    const fields =
+        Platform.OS === "android"
+            ? props.fields?.map((field: SignInField) => {
+                  if (field.name === "password" || field.type === "password") {
+                      return {
+                          ...field,
+                          autoComplete: "current-password" as const,
+                          importantForAutofill: "yes" as const,
+                      };
+                  }
+
+                  if (
+                      field.name === "username" ||
+                      field.name === "email" ||
+                      field.type === "email"
+                  ) {
+                      return {
+                          ...field,
+                          autoComplete: "username" as const,
+                          importantForAutofill: "yes" as const,
+                      };
+                  }
+
+                  return field;
+              })
+            : props.fields;
+
+    return (
+        <Authenticator.SignIn
+            {...props}
+            fields={fields}
+            Footer={
+                needsLoginRecoveryHint(props.error)
+                    ? LoginRecoveryFooter
+                    : props.Footer
+            }
+        />
+    );
 }
 const authenticatorComponents = { SignIn: DiagnosedSignIn };
 
@@ -778,7 +833,10 @@ export default function App() {
                     translucent={false}
                 />
 
-                <Authenticator services={authenticatorServices} components={authenticatorComponents}>
+                <Authenticator
+                    services={authenticatorServices}
+                    components={authenticatorComponents}
+                >
                     <AppContent />
                 </Authenticator>
             </Authenticator.Provider>

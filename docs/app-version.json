@@ -1,10 +1,10 @@
 {
     "android": {
         "latestVersion": "1.0.6",
-        "latestBuild": 41,
+        "latestBuild": 42,
         "minimumSupportedBuild": 41,
         "storeUrl": "https://play.google.com/store/apps/details?id=com.hiroshisato.locationtrackerapp",
-        "message": "自動記録中の経路と距離の表示を改善した1.0.6（41）へ更新してください。記録・共有を停止してからGoogle Playで更新してください。"
+        "message": "自動記録中の経路・距離表示およびログイン画面を改善した1.0.6（42）へ更新してください。記録・共有を停止してからGoogle Playで更新してください。"
     },
     "ios": {
         "latestVersion": "1.0.8",

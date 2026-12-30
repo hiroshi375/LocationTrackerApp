@@ -7,10 +7,10 @@
         "message": "1.0.6（51）では、新規登録前の規約案内と「共有中の現在地」の画面表示を改善しました。Google Playで更新が表示されたら、記録・共有を停止してから更新してください。"
     },
     "ios": {
-        "latestVersion": "1.0.9",
-        "latestBuild": 30,
+        "latestVersion": "1.0.10",
+        "latestBuild": 32,
         "minimumSupportedBuild": 28,
         "storeUrl": "https://apps.apple.com/app/id6818737493",
-        "message": "アクティビティ記録の保存処理を改善した1.0.9（30）へ更新してください。記録・共有を停止してからApp Storeで更新してください。"
+        "message": "1.0.10（32）では、新規登録前の規約案内と「共有中の現在地」の画面表示を改善しました。App Storeで更新が表示されたら、記録・共有を停止してから更新してください。"
     }
 }

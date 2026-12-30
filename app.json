@@ -98,6 +98,10 @@
                 {
                     "ios": {
                         "deploymentTarget": "15.1"
+                    },
+                    "android": {
+                        "enableMinifyInReleaseBuilds": false,
+                        "enableShrinkResourcesInReleaseBuilds": false
                     }
                 }
             ],
@@ -106,7 +110,8 @@
             "./plugins/withImagePickerCropColors",
             "./plugins/withIosPodDeploymentTarget",
             "./plugins/withIosSceneLifecycle",
-            "./plugins/withAndroidOptionalFeatures"
+            "./plugins/withAndroidOptionalFeatures",
+            "./plugins/withAndroidR8Optimization"
         ],
         "extra": {
             "eas": {

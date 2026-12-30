@@ -22,6 +22,7 @@ import { LambdaFunction } from "aws-cdk-lib/aws-events-targets";
 import { Duration, Stack } from "aws-cdk-lib";
 import { RemovalPolicy } from "aws-cdk-lib";
 
+import { emptyRecordingApi } from "./functions/empty-recording-api/resource";
 import { shareGroupApi } from "./functions/share-group-api/resource";
 
 const backend = defineBackend({
@@ -30,6 +31,7 @@ const backend = defineBackend({
     storage,
     liveLocationApi,
     shareGroupApi,
+    emptyRecordingApi,
 });
 
 // DynamoDBテーブルを取得
@@ -255,3 +257,15 @@ for (const name of ["LiveLocation", "UserActivityMonthlySummary", "UserActivityW
 }
 accountDeletionTable.grantReadData(liveLocationLambda);
 liveLocationLambda.addEnvironment("ACCOUNT_DELETION_TABLE_NAME", accountDeletionTable.tableName);
+
+
+const emptyRecordingLambda = backend.emptyRecordingApi.resources.lambda as Function;
+for (const [name, table] of Object.entries({
+    ACCOUNT_DELETION_TABLE_NAME: accountDeletionTable,
+    SESSION_LOG_INDEX_TABLE_NAME: sessionLogIndex,
+    HISTORICAL_RECORDING_SESSION_TABLE_NAME: historicalRecordingSessionTable,
+    HISTORICAL_SHARE_OPERATION_TABLE_NAME: historicalShareOperationTable,
+})) {
+    table.grantReadData(emptyRecordingLambda);
+    emptyRecordingLambda.addEnvironment(name, table.tableName);
+}

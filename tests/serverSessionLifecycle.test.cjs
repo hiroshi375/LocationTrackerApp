@@ -26,13 +26,16 @@ function fixture(){
   if(w.Update){const q=w.Update,r=get(q.TableName,q.Key),v=q.ExpressionAttributeValues;put(q.TableName,{...r,...(q.UpdateExpression.includes('sessionLifecycleState')?{sessionLifecycleState:v[':done']}:{status:v[':done'],updatedAt:v[':now']})});}
  }writes.push(a.TransactItems);return{};
  };
- const mocks={ './groupAccessStore':{tables:table,accessDb:{send},getRow:async(t,k)=>structuredClone(get(t,k)),scanRows:async(t,p)=>[...data.entries()].filter(([k])=>k.startsWith(t+':')).map(([,v])=>structuredClone(v)).filter(p)},
+ table.accountDeletion=()=> 'accountDeletion';
+ const mocks={ './groupAccessStore':{accessTable:()=>table.accountDeletion(),tables:table,accessDb:{send},getRow:async(t,k)=>structuredClone(get(t,k)),scanRows:async(t,p)=>[...data.entries()].filter(([k])=>k.startsWith(t+':')).map(([,v])=>structuredClone(v)).filter(p)},
  './recordOwnership':{assertRecordOwner:(r,u)=>{if(r.userId!==u)throw Error('owner')}},'./sessionLogIndex':{indexTable:()=> 'index',sessionIndexReady:async()=>true,sessionLogKey:(u,s)=>JSON.stringify([u,s])},
  './accountDeletionGuard':{assertAccountNotDeleting:async()=>{}},'./locationLogIngest':{ingestLocationLog:async()=>{throw Error('not used')}}};
  const cache={};function load(name){if(mocks[name])return mocks[name];if(name.startsWith('node:')||name.startsWith('@aws-sdk/'))return require(name);if(cache[name])return cache[name];
- const source=fs.readFileSync('amplify/functions/share-group-api/'+name.replace('./','')+'.ts','utf8'),out={};cache[name]=out;
- const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;new Function('exports','require',code)(out,load);return out;}
- return{...load('./discardRecordingSession'),...load('./legacyRecordingWrite'),...load('./sessionLifecycleFence'),data,put,get,writes};
+ const file=name==='./emptyRecordingHandler'?'amplify/functions/empty-recording-api/handler.ts':'amplify/functions/share-group-api/'+name.replace('./','')+'.ts';
+ const source=fs.readFileSync(file,'utf8'),out={};cache[name]=out;
+ const code=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;new Function('exports','require',code)(out,n=>load(n.replace('../share-group-api/','./')));return out;}
+ const {handler}=load('./emptyRecordingHandler');
+ return{canDismissEmptyRecording:(userId,recordingSessionId)=>handler({identity:{sub:userId},arguments:{recordingSessionId}}),...load('./discardRecordingSession'),...load('./legacyRecordingWrite'),...load('./sessionLifecycleFence'),data,put,get,writes};
 }
 const record={id:'recording-session:A:s',userId:'A',recordingSessionId:'s',owner:'A',recordingSessionName:'saved'};
 test('saved legacy summary is protected before any log deletion or discard admission',async()=>{
@@ -62,4 +65,31 @@ test('legacy in-progress unsaved discard without the new lifecycle key can safel
 test('legacy partial discard cannot continue deleting a session whose saved summary still exists',async()=>{
  const f=fixture();f.put('sessions',record);f.put('ops',{recordingSessionRecordId:record.id,ownerUserId:'A',recordingSessionId:'s',operationId:'old',status:'DISCARDING',discardOperation:true});
  await assert.rejects(f.discardRecordingSessionBatch('A','s'),/SAVED_SESSION_PROTECTED/);assert.equal(f.writes.length,0);
+});
+
+test('empty recording check scopes reads and never writes any data', async () => {
+ const f = fixture();
+ f.put('sessions', {...record, id:'other-session', recordingSessionId:'other'});
+ f.put('index', {sessionKey:JSON.stringify(['B','s']),logId:'other-owner'});
+ assert.equal(await f.canDismissEmptyRecording('A','s'),true);
+ const before = structuredClone(f.data);
+ assert.equal(f.writes.length,0);
+ assert.deepEqual(f.data,before);
+});
+
+test('empty recording check refuses points, historical summaries and processing state', async () => {
+ for (const [table,row] of [
+  ['index',{sessionKey:JSON.stringify(['A','s']),logId:'p'}],
+  ['sessions',{...record,id:'legacy-summary'}],
+  ['sessions',record],
+  ['ops',{recordingSessionRecordId:record.id,status:'PROCESSING'}],
+  ['ops',{recordingSessionRecordId:fixture().sessionLifecycleKey('A','s'),sessionLifecycleState:'SAVED'}],
+ ]) {
+  const f=fixture();
+  f.put(table,row);
+  const before=structuredClone(f.data);
+  assert.equal(await f.canDismissEmptyRecording('A','s'),false);
+  assert.deepEqual(f.data,before);
+  assert.equal(f.writes.length,0);
+ }
 });

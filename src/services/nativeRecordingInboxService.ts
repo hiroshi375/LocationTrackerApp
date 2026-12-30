@@ -149,6 +149,12 @@ export async function receiveNativeRecordingInbox(serialized: string, upload = t
     } finally { if (timer) clearTimeout(timer); }
 }
 
+export async function hasNativeRecordingInboxData(userId: string, sessionId: string): Promise<boolean> {
+    const native = inboxModule();
+    if (Platform.OS === "android" && !native) throw new Error("NATIVE_RECORDING_INBOX_UNAVAILABLE");
+    return native ? (await native.readAcLogRecordingInboxAsync(userId, sessionId)) !== null : false;
+}
+
 export async function sealAndFlushNativeRecordingInbox(userId: string, sessionId: string): Promise<void> {
     const native = inboxModule(); if (!native) return;
     await native.sealAcLogRecordingInboxAsync(userId, sessionId, true);

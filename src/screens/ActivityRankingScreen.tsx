@@ -1,6 +1,6 @@
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import { getUrl } from "aws-amplify/storage";
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
     ActivityIndicator,
     FlatList,
@@ -22,7 +22,7 @@ import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { StatusBar } from "expo-status-bar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-type RankingMode = "WEEKLY" | "MONTHLY" | "TOTAL";
+type RankingMode = "WEEKLY" | "MONTHLY" | "YEARLY" | "TOTAL";
 
 type RankingItem = {
     id: string;
@@ -60,6 +60,10 @@ export default function ActivityRankingScreen() {
     const [items, setItems] = useState<RankingItem[]>([]);
     const [iconUrls, setIconUrls] = useState<Record<string, string | null>>({});
     const [loading, setLoading] = useState(false);
+    const rankingRequest = useRef(0);
+
+    const currentYear = new Date().getFullYear();
+    const [selectedYear, setSelectedYear] = useState(currentYear);
 
     const [selectedMonth, setSelectedMonth] = useState(() => {
         const now = new Date();
@@ -105,6 +109,7 @@ export default function ActivityRankingScreen() {
     const canMoveToNextWeek = weekKey < currentWeekKey;
 
     const loadRanking = useCallback(async () => {
+        const request = ++rankingRequest.current;
         try {
             setLoading(true);
 
@@ -114,9 +119,13 @@ export default function ActivityRankingScreen() {
                 nextItems = await loadWeeklyRanking(weekKey);
             } else if (mode === "MONTHLY") {
                 nextItems = await loadMonthlyRanking(monthKey);
+            } else if (mode === "YEARLY") {
+                nextItems = await loadYearlyRanking(selectedYear, currentYear);
             } else {
                 nextItems = await loadTotalRanking();
             }
+
+            if (request !== rankingRequest.current) return;
 
             setItems(
                 nextItems.sort(
@@ -145,18 +154,24 @@ export default function ActivityRankingScreen() {
                 }),
             );
 
-            setIconUrls(Object.fromEntries(iconEntries));
+            if (request === rankingRequest.current) {
+                setIconUrls(Object.fromEntries(iconEntries));
+            }
         } catch (error) {
             console.error("Activity ranking load error:", error);
-            setItems([]);
+            if (request === rankingRequest.current) setItems([]);
         } finally {
-            setLoading(false);
+            if (request === rankingRequest.current) setLoading(false);
         }
-    }, [mode, monthKey, weekKey]);
+    }, [mode, monthKey, weekKey, selectedYear, currentYear]);
 
     useFocusEffect(
         useCallback(() => {
+            setItems([]);
             void loadRanking();
+            return () => {
+                rankingRequest.current += 1;
+            };
         }, [loadRanking]),
     );
 
@@ -241,6 +256,31 @@ export default function ActivityRankingScreen() {
                             ]}
                         >
                             月間
+                        </Text>
+                    </Pressable>
+
+                    <Pressable
+                        style={[
+                            styles.modeSegmentButton,
+                            mode === "YEARLY" &&
+                                styles.modeSegmentButtonSelected,
+                        ]}
+                        onPress={() => setMode("YEARLY")}
+                    >
+                        <MaterialCommunityIcons
+                            name="calendar-outline"
+                            size={18}
+                            color={mode === "YEARLY" ? "#ffffff" : "#63747d"}
+                        />
+
+                        <Text
+                            style={[
+                                styles.modeSegmentText,
+                                mode === "YEARLY" &&
+                                    styles.modeSegmentTextSelected,
+                            ]}
+                        >
+                            年間
                         </Text>
                     </Pressable>
 
@@ -383,6 +423,33 @@ export default function ActivityRankingScreen() {
                             >
                                 ›
                             </Text>
+                        </Pressable>
+                    </View>
+                ) : mode === "YEARLY" ? (
+                    <View style={styles.periodCard}>
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="前年"
+                            style={styles.monthArrowButton}
+                            onPress={() => setSelectedYear((year) => year - 1)}
+                        >
+                            <Text style={styles.monthArrowText}>‹</Text>
+                        </Pressable>
+                        <View style={styles.periodCenter}>
+                            <Text style={styles.periodLabel}>年間ランキング</Text>
+                            <Text style={styles.periodText}>{selectedYear}年</Text>
+                        </View>
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel="翌年"
+                            style={[
+                                styles.monthArrowButton,
+                                selectedYear >= currentYear && styles.monthArrowButtonDisabled,
+                            ]}
+                            onPress={() => setSelectedYear((year) => Math.min(currentYear, year + 1))}
+                            disabled={selectedYear >= currentYear}
+                        >
+                            <Text style={styles.monthArrowText}>›</Text>
                         </Pressable>
                     </View>
                 ) : (
@@ -605,9 +672,9 @@ async function loadWeeklyRanking(weekKey: string): Promise<RankingItem[]> {
     });
 }
 
-async function loadMonthlyRanking(monthKey: string): Promise<RankingItem[]> {
+async function listMonthlyRankingRows(monthKey: string): Promise<MonthlyRankingRow[]> {
     const model = client.models.UserActivityMonthlySummary as any;
-    const allData: any[] = [];
+    const allData: MonthlyRankingRow[] = [];
     let nextToken: string | null = null;
 
     do {
@@ -626,6 +693,49 @@ async function loadMonthlyRanking(monthKey: string): Promise<RankingItem[]> {
         nextToken = result.nextToken ?? null;
     } while (nextToken);
 
+    return allData;
+}
+
+type MonthlyRankingRow = {
+    id: string;
+    userId: string;
+    displayName?: string | null;
+    iconImagePath?: string | null;
+    distanceMeters?: number | null;
+    durationSeconds?: number | null;
+    sessionCount?: number | null;
+};
+
+async function loadMonthlyRanking(monthKey: string): Promise<RankingItem[]> {
+    return resolveMonthlyRankingRows(await listMonthlyRankingRows(monthKey));
+}
+
+async function loadYearlyRanking(year: number, currentYear: number): Promise<RankingItem[]> {
+    const monthCount = year === currentYear ? new Date().getMonth() + 1 : 12;
+    const totals = new Map<string, MonthlyRankingRow>();
+
+    for (let firstMonth = 0; firstMonth < monthCount; firstMonth += 3) {
+        const months = Array.from(
+            { length: Math.min(3, monthCount - firstMonth) },
+            (_, offset) => createMonthKey(new Date(year, firstMonth + offset, 1)),
+        );
+        const results = await Promise.all(months.map(listMonthlyRankingRows));
+        for (const row of results.flat()) {
+            const total = totals.get(row.userId);
+            totals.set(row.userId, {
+                ...row,
+                id: row.userId,
+                distanceMeters: (total?.distanceMeters ?? 0) + (row.distanceMeters ?? 0),
+                durationSeconds: (total?.durationSeconds ?? 0) + (row.durationSeconds ?? 0),
+                sessionCount: (total?.sessionCount ?? 0) + (row.sessionCount ?? 0),
+            });
+        }
+    }
+
+    return resolveMonthlyRankingRows(Array.from(totals.values()));
+}
+
+async function resolveMonthlyRankingRows(allData: MonthlyRankingRow[]): Promise<RankingItem[]> {
     const profileMap = await loadUserProfileMap(
         allData
             .map((item) => item.userId)
@@ -884,11 +994,12 @@ const styles = StyleSheet.create({
 
     modeSegmentButton: {
         flex: 1,
+        minWidth: 0,
         minHeight: 42,
         flexDirection: "row",
         alignItems: "center",
         justifyContent: "center",
-        gap: 6,
+        gap: 3,
         borderRadius: 9,
     },
 

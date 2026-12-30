@@ -58,7 +58,7 @@ export async function ensureUserProfile() {
 
     const email = attributes.email ?? user.signInDetails?.loginId ?? "";
     const defaultDisplayName =
-        attributes.name ?? email ?? user.username ?? "ユーザー";
+        attributes.name?.trim() || "ユーザー";
 
     const existing = await findExistingUserProfile(user.userId);
 

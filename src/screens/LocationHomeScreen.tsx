@@ -1,6 +1,6 @@
 import { recordingLifecycle } from "../services/recordingLifecycleService";
 import type { RecordingLifecycleReceipt } from "../services/recordingLifecycleCore";
-import { ensureSessionStopped, hasSessionSummary, retryRecordingStop } from "../services/recordingLifecycleRecoveryService";
+import { dismissEmptyPendingSave, ensureSessionStopped, hasSessionSummary, retryRecordingStop } from "../services/recordingLifecycleRecoveryService";
 import { planStopReceipts } from "../services/recordingFinalizationService";
 import { requestDiscardStep } from "../services/discardRequest";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
@@ -80,7 +80,7 @@ import {
     updateCurrentUserAppUsage,
 } from "../services/userProfileService";
 import { createMonthKey } from "../services/userActivityAggregationService";
-import { exportAdminQueueEvidence, exportHeadlessDiagnosticLog, isAdminQueueEvidenceEnabled } from "../services/headlessDiagnosticExportService";
+import { exportAdminQueueEvidence, exportHeadlessDiagnosticLog, exportSaveStateDiagnostic, isAdminQueueEvidenceEnabled } from "../services/headlessDiagnosticExportService";
 import { isQueueEvidenceUploadHeld, releaseQueueEvidenceUpload } from "../services/locationLogWriteService";
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import type { ComponentProps } from "react";
@@ -532,6 +532,7 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
     const [retryingLifecycleStop, setRetryingLifecycleStop] = useState(false);
 
     const sessionNameMutationRef = useRef(false);
+    const sessionNameDeferredRef = useRef(false);
     const [discardRequested, setDiscardRequested] = useState(false);
     const [pendingDiscardSessionId, setPendingDiscardSessionId] = useState<string | null>(null);
     useEffect(() => {
@@ -1210,8 +1211,35 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
         };
     }, []);
 
+    const deferSessionName = () => {
+        if (!pendingSessionId || savingSessionName || sessionNameMutationRef.current) return;
+
+        sessionNameDeferredRef.current = true;
+        Keyboard.dismiss();
+        setSessionNameModalVisible(false);
+    };
+
+    const resumeSessionName = () => {
+        if (!pendingSessionId || isRecording || sessionNameMutationRef.current) return;
+
+        sessionNameDeferredRef.current = false;
+        setSessionNameModalVisible(true);
+    };
+
+    const handleSessionNameRequestClose = () => {
+        if (Keyboard.isVisible()) {
+            Keyboard.dismiss();
+            return;
+        }
+        deferSessionName();
+    };
+
     const handleStartRecording = async () => {
         if (startingRecording) {
+            return;
+        }
+        if (sessionNameDeferredRef.current) {
+            resumeSessionName();
             return;
         }
 
@@ -1846,9 +1874,12 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
             // 対象が0件なら処理を中止する。
             // 他人のセッションを誤って集計・保存しないため。
             if (ownedLogs.length === 0) {
-                throw new Error(
-                    "[RecordingSecurity] 保存対象のLocationLogがありません。",
+                console.warn("[RecordingSecurity] 保存対象のLocationLogがありません。");
+                Alert.alert(
+                    "保存できません",
+                    "保存対象の地点を確認できませんでした。記録を保持しています。「記録を保留して閉じる」でホームに戻れます。",
                 );
+                return;
             }
 
             const locationLogModel = client.models.LocationLog as any;
@@ -1926,6 +1957,15 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                 },
             );
 
+            if (!savedSummary) {
+                // Point names may already have been written before summary creation stopped.
+                Alert.alert(
+                    "保存できません",
+                    "集計できる地点を確認できませんでした。記録を保持しています。「記録を保留して閉じる」でホームに戻れます。",
+                );
+                return;
+            }
+
             /*
              * RecordingSession保存によって更新された
              * 今月のアクティビティ件数をホーム画面へ即時反映する。
@@ -1940,13 +1980,6 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                 await loadCurrentMonthActivityUsage();
             }
 
-            if (!savedSummary) {
-                // upsert returned before any summary write (no valid points). This is not an unknown network result.
-                await recordingLifecycle.releaseUnsentSave(expectedUserId,targetSessionId);
-                setSaveRequested(false);
-                Alert.alert("保存できません", "保存できる地点がありません。破棄する場合は『保存しない』を選んでください。");
-                return;
-            }
             if (!savedSummary.id) throw new Error("保存結果を確認できません。記録を保持して再試行してください。");
             await recordingLifecycle.saved(expectedUserId,targetSessionId);
             await clearRecordingContinuationState(pendingSessionId);
@@ -1962,7 +1995,7 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
             Alert.alert("保存完了", "アクティビティ記録の保存が完了しました。");
         } catch (error) {
             console.error("Save session name error:", error);
-            Alert.alert("保存エラー", "アクティビティ名の保存に失敗しました。");
+            Alert.alert("保存エラー", "保存結果を確認できませんでした。「記録を保留して閉じる」でホームに戻れます。");
         } finally {
             sessionNameMutationRef.current = false;
             setSavingSessionName(false);
@@ -1990,7 +2023,9 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                 distanceMeters:pendingRecordingDistanceMeters ?? recordDistanceMeters,
                 sharedOwners:pendingSessionShareOwnerValues,
             });
-            if (await hasSessionSummary(expectedUserId,targetSessionId)) {
+            if (await requestDiscardStep(async () => ({
+                data: await hasSessionSummary(expectedUserId, targetSessionId),
+            }))) {
                 if (await isLocationQueueSessionDiscarded(expectedUserId,targetSessionId)) {
                     // A legacy partial discard may already have a server fence. Keep all queued payloads held.
                     const current=await recordingLifecycle.read(expectedUserId,targetSessionId);
@@ -2002,6 +2037,24 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                 setSessionNameModalVisible(false);
                 setPendingSessionId(null);
                 Alert.alert("記録を保護しました", "履歴にある記録のため破棄しません。アクティビティ履歴を確認してください。");
+                return;
+            }
+            const receipt = await recordingLifecycle.read(expectedUserId, targetSessionId);
+            if (receipt?.state === "SAVE_REQUESTED") {
+                if (!await dismissEmptyPendingSave(expectedUserId, targetSessionId)) {
+                    Alert.alert("保留を解除できません", "地点・未送信データ・処理中のデータが残っているか、状態を確認できません。記録を保持しています。");
+                    return;
+                }
+                await planStopReceipts.acknowledge(expectedUserId, targetSessionId);
+                await clearRecordingContinuationState(targetSessionId);
+                sessionNameDeferredRef.current = false;
+                setSessionNameModalVisible(false);
+                setSessionNameInput("");
+                setPendingSessionId(null);
+                setPendingSessionShareOwnerValues([]);
+                setPendingRecordingIntervalMs(null);
+                setPendingRecordingDistanceMeters(null);
+                Alert.alert("保留を解除しました", "保存できる地点がない記録を閉じました。");
                 return;
             }
             await recordingLifecycle.prepareDiscard(expectedUserId,targetSessionId);
@@ -2147,6 +2200,21 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                 "診断ログ出力エラー",
                 `Headless診断ログを出力できませんでした。\n\n${message}`,
             );
+        } finally {
+            setExportingHeadlessDiagnostic(false);
+        }
+    };
+
+    const handleExportSaveStateDiagnostic = async (): Promise<void> => {
+        if (!__DEV__ || !pendingSessionId || sessionNameMutationRef.current || exportingHeadlessDiagnostic) return;
+
+        const sessionId = pendingSessionId;
+        setExportingHeadlessDiagnostic(true);
+        try {
+            const { userId } = await getCurrentUser();
+            await exportSaveStateDiagnostic(userId, sessionId);
+        } catch (error) {
+            Alert.alert("保存状態の診断", error instanceof Error ? error.message : "診断を出力できませんでした。");
         } finally {
             setExportingHeadlessDiagnostic(false);
         }
@@ -2420,7 +2488,7 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
     ]);
 
     const showPendingLifecycle = useCallback(async () => {
-        if (AppState.currentState!=="active" || isRecording || sessionNameMutationRef.current || sessionNameModalVisible) return;
+        if (AppState.currentState!=="active" || isRecording || sessionNameMutationRef.current || sessionNameDeferredRef.current || sessionNameModalVisible) return;
         const owner=await getCurrentUser();
         const [receipt]=await recordingLifecycle.pending(owner.userId);
         if ((await getCurrentUser()).userId!==owner.userId || !receipt) { setPendingLifecycleStop(null); return; }
@@ -2428,7 +2496,7 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
         const status=await getBackgroundRecordingStatus();
         if (status.state?.isRecording) return;
         if (status.state?.userId && status.state.userId!==owner.userId) return;
-        if ((await getCurrentUser()).userId!==owner.userId || AppState.currentState!=="active") return;
+        if ((await getCurrentUser()).userId!==owner.userId || AppState.currentState!=="active" || sessionNameDeferredRef.current) return;
         setPendingLifecycleStop(null);
         setPendingSessionId(receipt.sessionId);
         setPendingSessionShareOwnerValues(receipt.sharedOwners);
@@ -2451,7 +2519,7 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
     },[showPendingLifecycle]);
 
     const showPendingPlanStop = useCallback(async () => {
-        if (AppState.currentState !== "active" || sessionNameMutationRef.current || sessionNameModalVisible) return;
+        if (AppState.currentState !== "active" || sessionNameMutationRef.current || sessionNameDeferredRef.current || sessionNameModalVisible) return;
         const owner = await getCurrentUser();
         let receipt = await planStopReceipts.read(owner.userId);
         if (!receipt) return;
@@ -2467,7 +2535,7 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
         if ((await getCurrentUser()).userId !== owner.userId) return;
         if (receipt.phase === "stopping")
             receipt = await planStopReceipts.ready(owner.userId, receipt.recordingSessionId);
-        if (!receipt || AppState.currentState !== "active" || (await getCurrentUser()).userId !== owner.userId) return;
+        if (!receipt || AppState.currentState !== "active" || (await getCurrentUser()).userId !== owner.userId || sessionNameDeferredRef.current) return;
         const key = `${receipt.userId}:${receipt.recordingSessionId}`;
         if (handledPlanLimitAutoStopKeyRef.current === key) return;
         handledPlanLimitAutoStopKeyRef.current = key;
@@ -2898,7 +2966,14 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                     </View>
                 )}
 
-                {pendingDiscardSessionId && !isRecording && !sessionNameModalVisible && (
+                {pendingSessionId && !isRecording && !sessionNameModalVisible && sessionNameDeferredRef.current && (
+                    <View style={styles.pendingDiscardBox}>
+                        <Text style={styles.modalDescription}>保留中の記録があります。</Text>
+                        <AppButton title="保留中の記録を開く" onPress={resumeSessionName} />
+                    </View>
+                )}
+
+                {pendingDiscardSessionId && !pendingSessionId && !isRecording && !sessionNameModalVisible && (
                     <View style={styles.pendingDiscardBox}>
                         <Text style={styles.modalDescription}>未完了のアクティビティ破棄があります。</Text>
                         <AppButton title="破棄を再開" onPress={() => {
@@ -3967,17 +4042,12 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                     visible={sessionNameModalVisible}
                     transparent
                     animationType="fade"
-                    onRequestClose={() => {
-                        if (!savingSessionName) {
-                            if (discardRequested) {
-                                setSessionNameModalVisible(false);
-                                setPendingSessionId(null);
-                                setSessionNameInput("");
-                            } else void saveSessionName("");
-                        }
-                    }}
+                    onRequestClose={handleSessionNameRequestClose}
                 >
-                    <View style={styles.modalOverlay}>
+                    <KeyboardAvoidingView
+                        style={styles.modalOverlay}
+                        behavior={Platform.OS === "ios" ? "padding" : "height"}
+                    >
                         <View style={styles.modalContent}>
                             <Text style={styles.modalTitle}>
                                 {discardRequested ? "アクティビティの破棄" : "アクティビティ名を入力"}
@@ -4011,7 +4081,7 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                                 onChangeText={setSessionNameInput}
                                 placeholder="例：朝の散歩"
                                 editable={!savingSessionName && !discardRequested}
-                                autoFocus
+                                autoFocus={Platform.OS === "ios"}
                             />
 
                             <View style={styles.modalButtonRow}>
@@ -4022,7 +4092,10 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                                             styles.appButtonDisabled,
                                     ]}
                                     disabled={savingSessionName || discardRequested}
-                                    onPress={() => saveSessionName("")}
+                                    onPress={() => {
+                                        Keyboard.dismiss();
+                                        void saveSessionName("");
+                                    }}
                                 >
                                     <Text
                                         style={styles.modalSecondaryButtonText}
@@ -4037,7 +4110,7 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                                         savingSessionName &&
                                             styles.appButtonDisabled,
                                     ]}
-                                    disabled={savingSessionName || saveRequested}
+                                    disabled={savingSessionName}
                                     onPress={handleDiscardSession}
                                 >
                                     <Text
@@ -4055,6 +4128,7 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                                     ]}
                                     disabled={savingSessionName || discardRequested}
                                     onPress={() => {
+                                        Keyboard.dismiss();
                                         void saveSessionName(sessionNameInput);
                                     }}
                                 >
@@ -4065,20 +4139,29 @@ export default function LocationHomeScreen({ navigation, route }: Props) {
                                     </Text>
                                 </Pressable>
                             </View>
-                            {saveRequested && !savingSessionName && (
-                                <Text style={styles.modalDescription}>保存結果の確認が必要です。「保存」を再試行してください。破棄は行いません。</Text>
+                            {savingSessionName && !discardRequested && (
+                                <View style={styles.sessionNameSaveStatus}>
+                                    <ActivityIndicator />
+                                    <Text accessibilityLiveRegion="polite">
+                                        記録を保存しています。地点が多い場合は時間がかかります。
+                                    </Text>
+                                </View>
                             )}
-                            {discardRequested && !savingSessionName && (
-                                <Pressable style={styles.modalSecondaryButton} onPress={() => {
-                                    setSessionNameModalVisible(false);
-                                    setPendingSessionId(null);
-                                    setSessionNameInput("");
-                                }}>
-                                    <Text style={styles.modalSecondaryButtonText}>閉じて後で再開</Text>
-                                </Pressable>
+                            {saveRequested && !savingSessionName && (
+                                <Text style={styles.modalDescription}>保存結果を確認できていません。今閉じる場合は、ホームの「保留中の記録を開く」から確認できます。</Text>
+                            )}
+                            {__DEV__ && saveRequested && !discardRequested && (
+                                <AppButton
+                                    title="保存状態の診断を出力"
+                                    onPress={() => { void handleExportSaveStateDiagnostic(); }}
+                                    disabled={savingSessionName || exportingHeadlessDiagnostic}
+                                />
+                            )}
+                            {!savingSessionName && (
+                                <AppButton title="記録を保留して閉じる" onPress={deferSessionName} />
                             )}
                         </View>
-                    </View>
+                    </KeyboardAvoidingView>
                 </Modal>
                 <Modal
                     visible={liveShareModalVisible}
@@ -4791,6 +4874,11 @@ const styles = StyleSheet.create({
         color: "#555",
         marginBottom: 12,
     },
+    sessionNameSaveStatus: {
+        marginTop: 12,
+        alignItems: "center",
+        gap: 8,
+    },
     sessionNameModalInput: {
         height: 44,
         borderWidth: 1,
@@ -4812,11 +4900,13 @@ const styles = StyleSheet.create({
         borderRadius: 8,
         paddingVertical: 10,
         alignItems: "center",
+        justifyContent: "center",
     },
     modalPrimaryButtonText: {
         color: "#fff",
         fontSize: 14,
         fontWeight: "bold",
+        textAlign: "center",
     },
     modalSecondaryButton: {
         flex: 1,
@@ -4824,11 +4914,13 @@ const styles = StyleSheet.create({
         borderRadius: 8,
         paddingVertical: 10,
         alignItems: "center",
+        justifyContent: "center",
     },
     modalSecondaryButtonText: {
         color: "#2f4f66",
         fontSize: 14,
         fontWeight: "bold",
+        textAlign: "center",
     },
     signOutButton: {
         backgroundColor: "#e6edf3",

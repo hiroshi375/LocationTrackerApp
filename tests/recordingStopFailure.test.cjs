@@ -93,6 +93,7 @@ test('post-stop queue row is retained without skip/delete/failure marking or a c
 test('discard UI protects an already stored summary before local discard fence or server mutation',async()=>{
  const events=[],env={pendingSessionId:'s',savingSessionName:false,sessionNameMutationRef:{current:false},Keyboard:{dismiss(){}},setSavingSessionName:()=>{},
  getCurrentUser:async()=>({userId:'A'}),ensureSessionStopped:async()=>({state:'STOPPED'}),hasSessionSummary:async()=>true,isLocationQueueSessionDiscarded:async()=>false,
+ requestDiscardStep:async request=>(await request()).data,
  pendingRecordingIntervalMs:30000,recordIntervalMs:30000,pendingRecordingDistanceMeters:50,recordDistanceMeters:50,pendingSessionShareOwnerValues:[],
  recordingLifecycle:{confirmExistingSaved:async()=>events.push('protect-saved')},planStopReceipts:{acknowledge:async()=>events.push('ack')},
  setSessionNameModalVisible:v=>events.push('modal:'+v),setPendingSessionId:()=>{},Alert:{alert:()=>events.push('notice')},
@@ -101,7 +102,7 @@ test('discard UI protects an already stored summary before local discard fence o
  assert.deepEqual(events,['protect-saved','ack','modal:false','notice']);assert.equal(env.sessionNameMutationRef.current,false);
 });
 test('a stale plan-stop receipt cannot reopen the save dialog after confirmed save',async()=>{
- const events=[],env={useCallback:f=>f,AppState:{currentState:'active'},sessionNameMutationRef:{current:false},sessionNameModalVisible:false,
+ const events=[],env={useCallback:f=>f,AppState:{currentState:'active'},sessionNameDeferredRef:{current:false},sessionNameMutationRef:{current:false},sessionNameModalVisible:false,
  getCurrentUser:async()=>({userId:'A'}),planStopReceipts:{read:async()=>({userId:'A',recordingSessionId:'s'}),acknowledge:async()=>events.push('ack')},
  recordingLifecycle:{read:async()=>({state:'SAVED'})},getBackgroundRecordingStatus:async()=>{throw Error('must not restore')},clearPlanLimitAutoStop:()=>{}};
  await callback('showPendingPlanStop',env,fs.readFileSync('src/screens/LocationHomeScreen.tsx','utf8'))();assert.deepEqual(events,['ack']);
@@ -155,4 +156,162 @@ test('actual SQLite service initialization migrates an old database without chan
  const old=await output.recordingLifecycle.read('A','old');assert.equal(old.startedAtMs,null);assert.equal(old.stoppedAtMs,1000);
  await output.recordingLifecycle.requestStop({userId:'A',sessionId:'new',startedAtMs:100,stoppedAtMs:200,intervalMs:30000,distanceMeters:50,sharedOwners:[]});
  assert.equal((await output.recordingLifecycle.read('A','new')).startedAtMs,100);
+});
+
+const homeScreenSource = fs.readFileSync('src/screens/LocationHomeScreen.tsx', 'utf8');
+
+test('the shared name modal hides the keyboard before deferring without starting a save', () => {
+    const events = [];
+    let keyboardVisible = true;
+    const sessionNameDeferredRef = { current: false };
+    const sessionNameMutationRef = { current: false };
+    const Keyboard = {
+        isVisible: () => keyboardVisible,
+        dismiss: () => { keyboardVisible = false; events.push('hide-keyboard'); },
+    };
+    const env = {
+        pendingSessionId: 'pending-recording',
+        savingSessionName: false,
+        sessionNameMutationRef,
+        sessionNameDeferredRef,
+        Keyboard,
+        setSessionNameModalVisible: (visible) => events.push(visible ? 'open' : 'close'),
+    };
+    const deferSessionName = callback('deferSessionName', env, homeScreenSource);
+    const requestClose = callback('handleSessionNameRequestClose', { Keyboard, deferSessionName }, homeScreenSource);
+    const resumeSessionName = callback('resumeSessionName', { ...env, isRecording: false }, homeScreenSource);
+
+    assert.match(homeScreenSource, /onRequestClose=\{handleSessionNameRequestClose\}/);
+    requestClose();
+    assert.deepEqual(events, ['hide-keyboard']);
+    assert.equal(sessionNameDeferredRef.current, false);
+
+    sessionNameMutationRef.current = true;
+    requestClose();
+    assert.deepEqual(events, ['hide-keyboard']);
+    sessionNameMutationRef.current = false;
+    requestClose();
+    assert.deepEqual(events, ['hide-keyboard', 'hide-keyboard', 'close']);
+    assert.equal(sessionNameDeferredRef.current, true);
+
+    resumeSessionName();
+    assert.equal(events.at(-1), 'open');
+    assert.equal(sessionNameDeferredRef.current, false);
+});
+
+test('focus and plan-stop recovery do not reopen a deferred session', async () => {
+    const env = {
+        useCallback: (fn) => fn,
+        AppState: { currentState: 'active' },
+        isRecording: false,
+        sessionNameModalVisible: false,
+        sessionNameMutationRef: { current: false },
+        sessionNameDeferredRef: { current: true },
+        clearPlanLimitAutoStop: () => { throw Error('must not clear a receipt'); },
+        getCurrentUser: async () => { throw Error('must not start recovery'); },
+    };
+    await callback('showPendingLifecycle', env, homeScreenSource)();
+    await callback('showPendingPlanStop', env, homeScreenSource)();
+});
+
+for (const outcome of ['empty-cloud-result', 'unknown-cloud-result', 'missing-summary-after-point-write']) {
+    test(`${outcome} keeps the durable save request and permits deferring without saving again`, async () => {
+        const events = [];
+        const held = { state: 'STOPPED', name: null, unsent: ['point-in-local-queue'] };
+        const sessionNameMutationRef = { current: false };
+        const sessionNameDeferredRef = { current: false };
+        const env = {
+            pendingSessionId: 'session-1',
+            sessionNameMutationRef,
+            sessionNameDeferredRef,
+            savingSessionName: false,
+            isRecording: false,
+            setSavingSessionName: () => {},
+            formatDateTime: () => 'date',
+            getCurrentUser: async () => ({ userId: 'owner' }),
+            ensureSessionStopped: async () => {},
+            pendingRecordingIntervalMs: 30000,
+            recordIntervalMs: 30000,
+            pendingRecordingDistanceMeters: 50,
+            recordDistanceMeters: 50,
+            pendingSessionShareOwnerValues: [],
+            isLocationQueueSessionDiscarded: async () => false,
+            recordingLifecycle: {
+                prepareSave: async (_owner, _session, name) => {
+                    held.state = 'SAVE_REQUESTED';
+                    held.name = name;
+                    return { saveName: name };
+                },
+                releaseUnsentSave: async () => { throw Error('must keep the save request'); },
+            },
+            setSaveRequested: (value) => events.push(['protected', value]),
+            listLocationLogsBySessionId: async () => {
+                if (outcome === 'unknown-cloud-result') throw Error('request timed out');
+                return outcome === 'empty-cloud-result' ? [] : [
+                    { id: 'owned-cloud-point', userId: 'owner', recordingSessionId: 'session-1' },
+                ];
+            },
+            client: { models: { LocationLog: { update: async () => {
+                events.push(['point-write']);
+                return {};
+            } } } },
+            getRecordingContinuationState: async () => null,
+            planStopReceipts: { read: async () => null },
+            upsertRecordingSessionSummary: async () => undefined,
+            loadCurrentMonthActivityUsage: async () => { throw Error('no summary to account for'); },
+            Alert: { alert: (title) => events.push(['alert', title]) },
+            console: { warn: () => {}, error: () => {} },
+            Keyboard: { dismiss: () => {} },
+            setSessionNameModalVisible: (visible) => events.push(['visible', visible]),
+        };
+        await callback('saveSessionName', env, homeScreenSource)('Keep this name');
+        assert.equal(sessionNameMutationRef.current, false);
+        assert.deepEqual(events[0], ['protected', true]);
+        assert.deepEqual(events.at(-1), ['alert', outcome === 'unknown-cloud-result' ? '保存エラー' : '保存できません']);
+        assert.equal(events.filter(([type]) => type === 'point-write').length, outcome === 'missing-summary-after-point-write' ? 1 : 0);
+
+        callback('deferSessionName', env, homeScreenSource)();
+        callback('resumeSessionName', env, homeScreenSource)();
+        assert.deepEqual(events.slice(-2), [['visible', false], ['visible', true]]);
+        assert.deepEqual(held, {
+            state: 'SAVE_REQUESTED',
+            name: 'Keep this name',
+            unsent: ['point-in-local-queue'],
+        });
+    });
+}
+
+test('empty pending save closes only its local receipt after both local checks', async () => {
+ const source = fs.readFileSync('src/services/recordingLifecycleRecoveryService.ts','utf8');
+ const tree = ts.createSourceFile('recovery.ts',source,ts.ScriptTarget.Latest,true);
+ const fn = tree.statements.find(n=>ts.isFunctionDeclaration(n) && n.name?.text==='dismissEmptyPendingSave');
+ const code = ts.transpileModule(fn.getText(tree),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+ for (const scenario of ['empty','pending','late-pending','native','draining','cloud-data','network','owner-changed']) {
+  let queueChecks = 0;
+  const acknowledgements = [];
+  const mock = {
+   getBackgroundRecordingStatus: async()=>({hasStarted:false,state:null}),
+   isLocationQueueSessionDiscarded: async()=>false,
+   hasNativeRecordingInboxData: async()=>scenario==='native',
+   getLocationQueueStatusSummary: async()=>({
+    totalCount: Number(scenario==='pending' || (++queueChecks === 2 && scenario==='late-pending')),
+    skippedCount: 0,
+   }),
+   isLocationQueueDrainInProgress: ()=>scenario==='draining',
+   requestDiscardStep: async run=>(await run()).data,
+   client: {queries:{canDismissEmptyRecording:async ({recordingSessionId})=>{
+    assert.equal(recordingSessionId,'s');
+    if (scenario==='network') throw Error('timeout');
+    return {data:scenario!=='cloud-data'};
+   }}},
+   getCurrentUser: async()=>({userId:scenario==='owner-changed'?'B':'A'}),
+   recordingLifecycle: {dismissEmptySave:async (...args)=>acknowledgements.push(args)},
+  };
+  const out = {};
+  new Function('exports',...Object.keys(mock),code)(out,...Object.values(mock));
+  const completion = out.dismissEmptyPendingSave('A','s');
+  if (['network','owner-changed'].includes(scenario)) await assert.rejects(completion);
+  else assert.equal(await completion,scenario==='empty',scenario);
+  assert.deepEqual(acknowledgements,scenario==='empty'?[['A','s']]:[],scenario);
+ }
 });

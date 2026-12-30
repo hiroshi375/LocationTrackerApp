@@ -1,10 +1,10 @@
+import { StatusBar } from "expo-status-bar";
 import { watchLiveLocations } from "../services/liveLocationReadService";
 import { useIsFocused } from "@react-navigation/native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import {
     useCallback,
     useEffect,
-    useLayoutEffect,
     useMemo,
     useRef,
     useState,
@@ -43,6 +43,28 @@ type LiveLocationItem = {
     sharedOwners?: string[] | null;
 };
 
+export function LiveLocationMapHeader({ onBack }: { onBack: () => void }) {
+    const insets = useSafeAreaInsets();
+
+    return (
+        <View style={[styles.appHeader, { paddingTop: Math.max(insets.top, 8) }]}>
+            <StatusBar style="light" backgroundColor="#06395f" translucent={false} />
+            <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="前に戻る"
+                style={styles.headerSide}
+                onPress={onBack}
+            >
+                <Text style={styles.headerBackText}>‹</Text>
+            </Pressable>
+            <Text accessibilityRole="header" style={styles.headerTitle} numberOfLines={1}>
+                共有中の現在地
+            </Text>
+            <View style={styles.headerSide} />
+        </View>
+    );
+}
+
 export default function LiveLocationMapScreen({ navigation }: Props) {
     const insets = useSafeAreaInsets();
     const isFocused = useIsFocused();
@@ -60,12 +82,6 @@ export default function LiveLocationMapScreen({ navigation }: Props) {
     const [currentOwnerValue, setCurrentOwnerValue] = useState<string | null>(
         null,
     );
-
-    useLayoutEffect(() => {
-        navigation.setOptions({
-            headerShown: false,
-        });
-    }, [navigation]);
 
     useEffect(() => {
         let mounted = true;
@@ -482,28 +498,6 @@ export default function LiveLocationMapScreen({ navigation }: Props) {
 
             <View
                 style={[
-                    styles.screenHeader,
-                    {
-                        paddingTop: Math.max(insets.top, 8),
-                    },
-                ]}
-            >
-                <Pressable
-                    style={styles.screenHeaderButton}
-                    onPress={() => navigation.goBack()}
-                >
-                    <Text style={styles.screenHeaderBackText}>‹</Text>
-                </Pressable>
-
-                <Text style={styles.screenHeaderTitle} numberOfLines={1}>
-                    共有中の現在地
-                </Text>
-
-                <View style={styles.screenHeaderButton} />
-            </View>
-
-            <View
-                style={[
                     styles.infoBox,
                     {
                         bottom: Math.max(insets.bottom + 8, 16),
@@ -628,6 +622,39 @@ function formatTime(value: string) {
 }
 
 const styles = StyleSheet.create({
+    appHeader: {
+        minHeight: 58,
+        paddingHorizontal: 10,
+        paddingBottom: 8,
+        flexDirection: "row",
+        alignItems: "flex-end",
+        backgroundColor: "#06395f",
+        elevation: 6,
+        shadowColor: "#000000",
+        shadowOffset: { width: 0, height: 2 },
+        shadowOpacity: 0.16,
+        shadowRadius: 4,
+    },
+    headerSide: {
+        width: 46,
+        height: 44,
+        alignItems: "center",
+        justifyContent: "center",
+    },
+    headerBackText: {
+        color: "#ffffff",
+        fontSize: 42,
+        lineHeight: 42,
+        fontWeight: "300",
+    },
+    headerTitle: {
+        flex: 1,
+        paddingBottom: 9,
+        textAlign: "center",
+        color: "#ffffff",
+        fontSize: 18,
+        fontWeight: "700",
+    },
     container: {
         flex: 1,
         backgroundColor: "#f3f6f8",
@@ -886,55 +913,6 @@ const styles = StyleSheet.create({
         lineHeight: 20,
 
         textAlign: "center",
-    },
-
-    screenHeader: {
-        position: "absolute",
-        top: 0,
-        left: 0,
-        right: 0,
-
-        minHeight: 58,
-
-        paddingHorizontal: 10,
-        paddingBottom: 8,
-
-        flexDirection: "row",
-        alignItems: "flex-end",
-
-        backgroundColor: "#06395f",
-
-        zIndex: 2000,
-        elevation: 20,
-    },
-
-    screenHeaderButton: {
-        width: 46,
-        height: 44,
-
-        alignItems: "center",
-        justifyContent: "center",
-    },
-
-    screenHeaderBackText: {
-        color: "#ffffff",
-
-        fontSize: 42,
-        lineHeight: 42,
-        fontWeight: "300",
-    },
-
-    screenHeaderTitle: {
-        flex: 1,
-
-        paddingBottom: 9,
-
-        textAlign: "center",
-
-        color: "#ffffff",
-
-        fontSize: 17,
-        fontWeight: "600",
     },
 
     profileOverlayMarker: {

@@ -1,4 +1,5 @@
 import { type ClientSchema, a, defineData } from "@aws-amplify/backend";
+import { emptyRecordingApi } from "../functions/empty-recording-api/resource";
 import { deviceSessionApi } from "../functions/device-session-api/resource";
 import { shareGroupApi } from "../functions/share-group-api/resource";
 import { liveLocationApi } from "../functions/live-location-api/resource";
@@ -521,6 +522,11 @@ const schema = a
             .authorization((allow) => [allow.authenticated()])
             .handler(a.handler.function(shareGroupApi)),
 
+        canDismissEmptyRecording: a.query()
+            .arguments({ recordingSessionId: a.string().required() })
+            .returns(a.boolean())
+            .authorization(allow => [allow.authenticated()])
+            .handler(a.handler.function(emptyRecordingApi)),
         discardRecordingSession: a.mutation()
             .arguments({ recordingSessionId: a.string().required() })
             .returns(a.boolean())

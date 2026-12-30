@@ -1,4 +1,5 @@
 import { readRecordingMapDiagnosticSection } from "./recordingMapDiagnosticService";
+import { getCurrentUser } from "aws-amplify/auth";
 import * as Application from "expo-application";
 import { clearLegacyDiagnosticLogs, compactDecisionDiagnostic } from "./diagnosticLogCleanupCore";
 import { IOS_DELAY_DIAGNOSTIC_KEY } from "./iosDelayDiagnosticCore";
@@ -16,6 +17,59 @@ const PREVIOUS_FILE_NAME = "headless-native-diagnostic.previous.log";
 
 const BACKGROUND_LOCATION_TASK_STAGE_PREFIX =
     "location-tracker-background-location-task-stage:";
+
+async function readExistingDatabase<T>(
+    name: string,
+    read: (db: SQLite.SQLiteDatabase) => Promise<T>,
+): Promise<{ status: "missing" } | { status: "read"; data: T }> {
+    const directory = SQLite.defaultDatabaseDirectory.replace(/\/$/, "");
+    const path = `${directory}/${name}`;
+    if (!(await FileSystem.getInfoAsync(path.startsWith("file:") ? path : `file://${path}`)).exists) {
+        return { status: "missing" };
+    }
+
+    const db = await SQLite.openDatabaseAsync(name, { useNewConnection: true });
+    try {
+        await db.execAsync("PRAGMA query_only=ON");
+        return { status: "read", data: await read(db) };
+    } finally {
+        await db.closeAsync();
+    }
+}
+
+export async function readSaveStateDiagnostic(ownerId: string, sessionId: string) {
+    if (!ownerId.trim() || !sessionId.trim()) throw new Error("記録の所有者とセッションを確認できません。");
+
+    const lifecycle = await readExistingDatabase("recording-lifecycle.db", (db) =>
+        db.getFirstAsync<{ state: string; stoppedAtMs: number }>(
+            "SELECT state, stopped_at_ms AS stoppedAtMs FROM recording_lifecycle WHERE user_id = ? AND session_id = ?",
+            ownerId, sessionId,
+        ),
+    );
+    const queue = await readExistingDatabase("location-tracker.db", async (db) => {
+        const counts = await db.getAllAsync<{ status: string; count: number }>(
+            `SELECT queue_status AS status, COUNT(*) AS count
+             FROM location_location_queue WHERE user_id = ? AND recording_session_id = ?
+             GROUP BY queue_status ORDER BY queue_status`,
+            ownerId, sessionId,
+        );
+        return { pendingCount: counts.find(({ status }) => status === "pending")?.count ?? 0, counts };
+    });
+
+    return {
+        schema: "recording-save-state-v1",
+        capturedAt: new Date().toISOString(),
+        sessionId,
+        lifecycle,
+        queue,
+    };
+}
+
+export async function exportSaveStateDiagnostic(ownerId: string, sessionId: string): Promise<void> {
+    const evidence = await readSaveStateDiagnostic(ownerId, sessionId);
+    if ((await getCurrentUser()).userId !== ownerId) throw new Error("ログイン中のユーザーが変わりました。");
+    await shareDiagnosticText(JSON.stringify(evidence, null, 2), "SaveStateDiagnostic");
+}
 
 export async function exportHeadlessDiagnosticLog(): Promise<void> {
     const documentDirectory = FileSystem.documentDirectory;
@@ -235,8 +289,8 @@ export async function exportAdminQueueEvidence(ownerId: string): Promise<void> {
     }, null, 2));
 }
 
-async function shareDiagnosticText(text: string): Promise<void> {
-    const exportFileName = `HeadlessDiagnostic_${formatTimestamp(
+async function shareDiagnosticText(text: string, prefix = "HeadlessDiagnostic"): Promise<void> {
+    const exportFileName = `${prefix}_${formatTimestamp(
         new Date(),
     )}.txt`;
 

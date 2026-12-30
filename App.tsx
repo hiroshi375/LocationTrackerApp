@@ -10,6 +10,7 @@ import {
     ActivityIndicator,
     Alert,
     AppState,
+    Linking,
     Platform,
     Pressable,
     StyleSheet,
@@ -116,7 +117,55 @@ function DiagnosedSignIn(props: ComponentProps<typeof Authenticator.SignIn>) {
         />
     );
 }
-const authenticatorComponents = { SignIn: DiagnosedSignIn };
+const signUpLegalDocuments = [
+    { label: "プライバシーポリシー", url: "https://hiroshi375.github.io/LocationTrackerApp/privacy/" },
+    { label: "利用規約", url: "https://hiroshi375.github.io/LocationTrackerApp/terms/" },
+];
+
+function SignUpLegalHeader(props: ComponentProps<typeof Authenticator.SignUp.Header>) {
+    return (
+        <>
+            <Authenticator.SignUp.Header {...props} />
+            <View style={{ paddingHorizontal: 16, paddingBottom: 12 }}>
+                <Text>登録前に、メールアドレスなどの取り扱いをご確認ください。</Text>
+                {signUpLegalDocuments.map(({ label, url }) => (
+                    <Pressable
+                        key={url}
+                        accessibilityRole="link"
+                        style={{ minHeight: 48, justifyContent: "center", alignSelf: "flex-start" }}
+                        onPress={() => {
+                            void Linking.openURL(url).catch(() => {
+                                Alert.alert("ページを開けません", "通信状態を確認して、再度お試しください。");
+                            });
+                        }}
+                    >
+                        <Text style={{ color: "#06395f", textDecorationLine: "underline" }}>
+                            {label}
+                        </Text>
+                    </Pressable>
+                ))}
+            </View>
+        </>
+    );
+}
+
+function DisplayNameSignUp(props: ComponentProps<typeof Authenticator.SignUp>) {
+    return (
+        <Authenticator.SignUp
+            {...props}
+            Header={SignUpLegalHeader}
+            fields={props.fields?.map((field: SignInField) =>
+                field.name === "name"
+                    ? { ...field, label: "表示名", placeholder: "表示名を入力", isRequired: true }
+                    : field,
+            )}
+        />
+    );
+}
+const authenticatorComponents = {
+    SignIn: DiagnosedSignIn,
+    SignUp: DisplayNameSignUp,
+};
 
 Amplify.configure(outputs);
 
@@ -834,6 +883,7 @@ export default function App() {
                 />
 
                 <Authenticator
+                    signUpAttributes={["name"]}
                     services={authenticatorServices}
                     components={authenticatorComponents}
                 >

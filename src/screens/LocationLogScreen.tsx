@@ -4587,6 +4587,7 @@ const styles = StyleSheet.create({
         color: "#2f4f66",
         fontSize: 12,
         fontWeight: "bold",
+        textAlign: "center",
     },
 
     sessionDeleteButton: {
@@ -4773,11 +4774,13 @@ const styles = StyleSheet.create({
         borderRadius: 8,
         paddingVertical: 10,
         alignItems: "center",
+        justifyContent: "center",
     },
     modalPrimaryButtonText: {
         color: "#fff",
         fontSize: 14,
         fontWeight: "bold",
+        textAlign: "center",
     },
     modalSecondaryButton: {
         flex: 1,
@@ -4785,11 +4788,13 @@ const styles = StyleSheet.create({
         borderRadius: 8,
         paddingVertical: 10,
         alignItems: "center",
+        justifyContent: "center",
     },
     modalSecondaryButtonText: {
         color: "#2f4f66",
         fontSize: 14,
         fontWeight: "bold",
+        textAlign: "center",
     },
     modalDescription: {
         fontSize: 13,

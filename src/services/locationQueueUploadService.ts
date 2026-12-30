@@ -174,6 +174,10 @@ type DrainQueueState = {
 let drainQueueState: DrainQueueState | null = null;
 let nextDrainExecutionId = 1;
 
+export function isLocationQueueDrainInProgress(): boolean {
+    return drainQueueState !== null;
+}
+
 const QUEUE_RUNTIME_BOOT_ID = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
 console.log("[QUEUE_RUNTIME_BOOT]", {

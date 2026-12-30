@@ -20,7 +20,7 @@ import AdminLocationLogImportScreen from "../screens/AdminLocationLogImportScree
 import AdminUserAppVersionsScreen from "../screens/AdminUserAppVersionsScreen";
 import AppInfoScreen from "../screens/AppInfoScreen";
 import ContactScreen from "../screens/ContactScreen";
-import LiveLocationMapScreen from "../screens/LiveLocationMapScreen";
+import LiveLocationMapScreen, { LiveLocationMapHeader } from "../screens/LiveLocationMapScreen";
 import LocationHomeScreen from "../screens/LocationHomeScreen";
 import LocationLogScreen from "../screens/LocationLogScreen";
 import LocationMapScreen from "../screens/LocationMapScreen";
@@ -382,7 +382,12 @@ export default function RootNavigator() {
                         <Stack.Screen
                             name="LiveLocationMap"
                             component={LiveLocationMapScreen}
-                            options={{ title: "共有中の現在地" }}
+                            options={{
+                                title: "共有中の現在地",
+                                header: ({ navigation }) => (
+                                    <LiveLocationMapHeader onBack={() => navigation.goBack()} />
+                                ),
+                            }}
                         />
                         <Stack.Screen
                             name="AppInfo"

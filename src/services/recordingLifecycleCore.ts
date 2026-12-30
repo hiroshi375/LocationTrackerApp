@@ -178,6 +178,8 @@ export function createRecordingLifecycleStore(
       transition(u, s, "SAVED", ["STOPPED", "SAVE_REQUESTED", "SAVED"]),
     prepareDiscard: (u: string, s: string) =>
       transition(u, s, "DISCARD_REQUESTED", ["STOPPED", "DISCARD_REQUESTED"]),
+    dismissEmptySave: (u: string, s: string) =>
+      transition(u, s, "DISCARDED", ["SAVE_REQUESTED"]),
     discarded: (u: string, s: string) =>
       transition(u, s, "DISCARDED", ["DISCARD_REQUESTED", "DISCARDED"]),
     pending: async (u: string) => {

@@ -1,3 +1,8 @@
+import { getCurrentUser } from "aws-amplify/auth";
+import { getLocationQueueStatusSummary, isLocationQueueSessionDiscarded } from "./locationLocationQueueService";
+import { hasNativeRecordingInboxData } from "./nativeRecordingInboxService";
+import { isLocationQueueDrainInProgress } from "./locationQueueUploadService";
+import { requestDiscardStep } from "./discardRequest";
 import { client } from "../lib/client";
 import { recordingLifecycle } from "./recordingLifecycleService";
 import {
@@ -32,6 +37,29 @@ export async function hasSessionSummary(
   } while (nextToken);
   return false;
 }
+export async function dismissEmptyPendingSave(userId: string, sessionId: string): Promise<boolean> {
+  const isLocallyEmpty = async () => {
+    const status = await getBackgroundRecordingStatus();
+    if ((status.hasStarted && !status.state) ||
+        (status.state?.recordingSessionId === sessionId && status.state.isRecording))
+      return false;
+    if (await isLocationQueueSessionDiscarded(userId, sessionId)) return false;
+    if (await hasNativeRecordingInboxData(userId, sessionId)) return false;
+    const queue = await getLocationQueueStatusSummary({ userId, recordingSessionId: sessionId });
+    return !isLocationQueueDrainInProgress() && queue.totalCount === queue.skippedCount;
+  };
+  if (!await isLocallyEmpty()) return false;
+  const checkCloud = client.queries.canDismissEmptyRecording as (input: {
+    recordingSessionId: string;
+  }) => Promise<{ data?: boolean | null; errors?: readonly { message: string }[] }>;
+  const empty = await requestDiscardStep(() => checkCloud({ recordingSessionId: sessionId }));
+  if (!empty || !await isLocallyEmpty()) return false;
+  if ((await getCurrentUser()).userId !== userId) throw new Error("認証ユーザーが変更されました。");
+  // Only advance the local receipt. In particular, never erase a late queue row.
+  await recordingLifecycle.dismissEmptySave(userId, sessionId);
+  return true;
+}
+
 export async function ensureSessionStopped(
   userId: string,
   sessionId: string,

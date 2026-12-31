@@ -1,10 +1,10 @@
 {
     "android": {
         "latestVersion": "1.0.6",
-        "latestBuild": 51,
+        "latestBuild": 53,
         "minimumSupportedBuild": 41,
         "storeUrl": "https://play.google.com/store/apps/details?id=com.hiroshisato.locationtrackerapp",
-        "message": "1.0.6（51）では、新規登録前の規約案内と「共有中の現在地」の画面表示を改善しました。Google Playで更新が表示されたら、記録・共有を停止してから更新してください。"
+        "message": "1.0.6（53）では、Androidアプリのコードを最適化しました。Google Playで更新が表示されたら、記録・共有を停止してから更新してください。"
     },
     "ios": {
         "latestVersion": "1.0.10",

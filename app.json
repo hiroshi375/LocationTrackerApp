@@ -100,8 +100,9 @@
                         "deploymentTarget": "15.1"
                     },
                     "android": {
-                        "enableMinifyInReleaseBuilds": false,
-                        "enableShrinkResourcesInReleaseBuilds": false
+                        "enableMinifyInReleaseBuilds": true,
+                        "enableShrinkResourcesInReleaseBuilds": false,
+                        "extraProguardRules": "# Expo reads these annotation interfaces at runtime.\n-keep @interface expo.modules.** { *; }\n# Expo loads this class by name from AndroidManifest metadata.\n-keep class expo.modules.adapters.react.apploader.RNHeadlessAppLoader {\n    public <init>(android.content.Context);\n}\n"
                     }
                 }
             ],
